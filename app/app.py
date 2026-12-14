@@ -1,0 +1,500 @@
+#!/usr/bin/env python3
+"""Media cleaner: find junk in movies/ and tv/, move it to a quarantine, restore or delete it.
+
+Nothing is removed by a scan. "Move to junk" only renames files into JUNK (same disk,
+instant, restorable). Only "Delete for good" erases, and only inside JUNK.
+Standard library only.
+"""
+import base64, datetime, gzip, hashlib, hmac, json, os, re, shutil, threading, time, urllib.error, urllib.parse, urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+DATA = os.path.realpath(os.environ.get("DATA_DIR", "/data"))
+JUNK = os.path.join(DATA, "_junk")
+LIBRARIES = {"tv": os.environ.get("TV_DIR", "media/tv"), "movies": os.environ.get("MOVIES_DIR", "media/movies")}
+CONFIG = os.environ.get("CONFIG_DIR", "/config")          # settings, run log, poster cache
+TMDB_KEY = os.environ.get("TMDB_API_KEY", "")            # optional: your own free TMDB key
+SEERR_URL = os.environ.get("SEERR_URL", "").rstrip("/")  # optional: ask your own Seerr (no TMDB key needed)
+SEERR_KEY = os.environ.get("SEERR_API_KEY", "")
+ONLINE = os.environ.get("POSTERS_ONLINE", "1") == "1"    # 0 = never contact the internet
+READ_ONLY = os.environ.get("READ_ONLY", "0") == "1"      # 1 = look only, refuse every change
+HOST = os.environ.get("HOST", "0.0.0.0")
+UI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html")
+PASSWORD = os.environ.get("CLEANER_PASSWORD", "")
+PORT = int(os.environ.get("PORT", "8787"))
+
+VIDEO = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".mpg", ".m2ts", ".iso"}
+SUBS = {".srt", ".sub", ".idx", ".ass", ".ssa", ".smi", ".vtt"}
+IMAGES = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tbn"}
+JUNK_EXT = {".txt", ".nfo", ".url", ".website", ".torrent", ".db", ".ico", ".exe", ".lnk", ".scr", ".bat"}
+JUNK_NAMES = {".ds_store", "thumbs.db", "desktop.ini"}
+PLEX_ART = re.compile(r"^(poster|folder|cover|fanart|background|backdrop|banner|logo|thumb|art|season[ ._-]?\d*([ ._-]?(poster|banner))?|season-specials-poster)$", re.I)
+SAMPLE = re.compile(r"(^|[ ._\-\[(])sample([ ._\-\])]|$)", re.I)
+EPISODE = re.compile(r"(S\d{1,2}E\d{1,3}(?:-?E\d{1,3})*|(?<!\d)\d{1,2}x\d{2}(?!\d))", re.I)
+MB = 1024 * 1024
+TAIL = re.compile(r"[ ._\-\[(]*(S\d{1,2}(E\d{1,3})?|\d{3,4}p|(19|20)\d{2}|BluRay|WEB[- .]?(DL|Rip)|HDTV|x26[45]|HEVC)(?![A-Za-z0-9]).*$", re.I)
+
+
+def title_of(name):
+    """'Movie.Name.2019.720p.x264' -> ('Movie Name', '2019'). Folder names that are already clean stay as they are."""
+    year = re.search(r"(?<!\d)((?:19|20)\d{2})(?!\d)", name[1:])
+    clean = name[:1] + TAIL.sub("", name[1:])
+    if " " not in clean:
+        clean = clean.replace(".", " ").replace("_", " ")
+    return clean.strip(" .-_([") or name, year.group(1) if year else ""
+
+
+# --- settings (CONFIG/settings.json) ---------------------------------------
+CATEGORIES = ("junk", "image", "sample", "folder", "extra", "other")  # "dup" is never low risk
+DEFAULTS = {
+    "low": {"junk": True, "image": True, "sample": True, "folder": True, "extra": False, "other": False},
+    "extensions": sorted(JUNK_EXT),   # file types counted as junk
+    "keep": [],                       # names containing any of these are never listed
+    "schedule": {"on": False, "every": "weekly", "day": 6, "time": "05:00"},
+    "purgeDays": 0,                   # delete from junk after N days; 0 = never
+    "limit": 2000,                    # a scheduled run stops if it would move more than this
+}
+LOCK = threading.RLock()
+
+
+def read_json(name, default):
+    try:
+        with open(os.path.join(CONFIG, name), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(name, value):
+    os.makedirs(CONFIG, exist_ok=True)
+    path = os.path.join(CONFIG, name)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(value, f, indent=1)
+    os.replace(path + ".tmp", path)
+
+
+def clean_settings(raw):
+    """Accept only well-formed values. Videos and subtitles can never become a junk type."""
+    s = json.loads(json.dumps(DEFAULTS))
+    for key in CATEGORIES:
+        s["low"][key] = bool(raw.get("low", {}).get(key, s["low"][key]))
+    if isinstance(raw.get("extensions"), list):
+        found = set()
+        for e in raw["extensions"]:
+            e = "." + str(e).strip().lower().lstrip(".*")
+            if re.match(r"^\.[a-z0-9_]{1,10}$", e) and e not in VIDEO and e not in SUBS:
+                found.add(e)
+        s["extensions"] = sorted(found)
+    if isinstance(raw.get("keep"), list):
+        s["keep"] = [str(k).strip() for k in raw["keep"] if str(k).strip()][:50]
+    plan = raw.get("schedule", {})
+    s["schedule"]["on"] = bool(plan.get("on"))
+    if plan.get("every") in ("daily", "weekly"):
+        s["schedule"]["every"] = plan["every"]
+    if str(plan.get("day")) in [str(d) for d in range(7)]:
+        s["schedule"]["day"] = int(plan["day"])
+    if re.match(r"^([01]\d|2[0-3]):[0-5]\d$", str(plan.get("time"))):
+        s["schedule"]["time"] = plan["time"]
+    for key, top in (("purgeDays", 3650), ("limit", 100000)):
+        try:
+            s[key] = max(0, min(top, int(raw.get(key, s[key]))))
+        except (TypeError, ValueError):
+            pass
+    return s
+
+
+def settings():
+    return clean_settings(read_json("settings.json", DEFAULTS))
+
+
+def next_run(plan, after):
+    """First scheduled moment strictly later than 'after' (a datetime)."""
+    hour, minute = map(int, plan["time"].split(":"))
+    moment = after.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    while moment <= after or (plan["every"] == "weekly" and moment.weekday() != plan["day"]):
+        moment += datetime.timedelta(days=1)
+    return moment
+
+
+def run_auto(how):
+    """Move everything low risk to junk, then purge old junk if asked. Returns the log entry."""
+    with LOCK:
+        s = settings()
+        entry = {"when": datetime.datetime.now().strftime("%d %b %Y %H:%M"), "how": how, "moved": 0, "deleted": 0, "note": ""}
+        if READ_ONLY:
+            entry["note"] = "preview mode: nothing was changed"
+            return entry
+        plan = {}
+        for library in LIBRARIES:
+            items = scan(library)
+            dups = {i["path"] for i in items if i["cat"] == "dup"}
+            plan[library] = [i["path"] for i in items if s["low"].get(i["cat"]) and i["path"] not in dups]
+        total = sum(map(len, plan.values()))
+        if total > s["limit"]:
+            entry["note"] = "stopped: %d files is over the limit of %d. Check the list by hand." % (total, s["limit"])
+        else:
+            for library, paths in plan.items():
+                if paths:
+                    result = quarantine(library, paths)
+                    entry["moved"] += result["done"]
+                    entry["note"] = entry["note"] or "; ".join(result["errors"][:2])
+        if s["purgeDays"]:
+            entry["deleted"] = delete_junk(s["purgeDays"])["done"]
+        write_json("runs.json", [entry] + read_json("runs.json", [])[:19])
+        return entry
+
+
+def scheduler():
+    due, seen = None, None
+    while True:
+        try:
+            plan = settings()["schedule"]
+            if plan != seen:  # new or changed: wait for the next occurrence, do not run at once
+                seen, due = plan, next_run(plan, datetime.datetime.now())
+            if plan["on"] and datetime.datetime.now() >= due:
+                due = next_run(plan, datetime.datetime.now())
+                print(json.dumps(run_auto("schedule")), flush=True)
+        except Exception as e:  # keep the scheduler alive whatever happens
+            print("scheduler:", e, flush=True)
+        time.sleep(30)
+
+
+def scan(library):
+    """Return the files worth looking at, each with a category. The settings decide which are low risk."""
+    root = os.path.join(DATA, LIBRARIES[library])
+    found, episodes, holds_files = [], {}, set()
+    prefs = settings()
+    junk_ext, keep = set(prefs["extensions"]), [k.lower() for k in prefs["keep"]]
+    for folder, dirs, files in os.walk(root, topdown=False):
+        video_stems = {os.path.splitext(f)[0].lower() for f in files if os.path.splitext(f)[1].lower() in VIDEO}
+        videos_here = []
+        parts_dir = [] if folder == root else os.path.relpath(folder, root).split(os.sep)
+        if files or any(os.path.join(folder, d) in holds_files or os.path.islink(os.path.join(folder, d)) for d in dirs):
+            holds_files.add(folder)
+        elif folder != root:
+            if not dirs:  # truly empty (parents of empty folders disappear when the last one is cleaned)
+                title, year = title_of(parts_dir[0])
+                found.append({"path": os.path.relpath(folder, DATA).replace(os.sep, "/"), "group": title, "year": year,
+                              "folder": parts_dir[0], "name": "/".join(parts_dir[1:]) or parts_dir[0], "size": 0, "cat": "folder"})
+        for name in files:
+            path = os.path.join(folder, name)
+            if os.path.islink(path):
+                continue
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                continue
+            stem, ext = os.path.splitext(name)
+            ext = ext.lower()
+            top = parts_dir[0] if parts_dir else stem
+            title, year = title_of(top)
+            item = {"path": os.path.relpath(path, DATA).replace(os.sep, "/"), "group": title, "year": year,
+                    "folder": parts_dir[0] if parts_dir else "", "name": "/".join(parts_dir[1:] + [name]), "size": size}
+            cat = None
+            if name.lower() in JUNK_NAMES or ext in junk_ext:
+                cat = "junk"
+            elif ext in IMAGES:
+                base = stem.lower()
+                if not (PLEX_ART.match(stem) or any(base == v or base.startswith(v + "-") for v in video_stems)):
+                    cat = "image"
+            elif ext in VIDEO:
+                if SAMPLE.search(stem) and size < 300 * MB:
+                    cat = "sample"
+                elif size < 50 * MB:
+                    cat = "extra"
+                else:
+                    videos_here.append(item)
+                    hit = EPISODE.search(name)
+                    if library == "tv" and hit:
+                        episodes.setdefault((title.lower(), hit.group(1).upper()), []).append(item)
+            elif ext not in SUBS:
+                cat = "other"
+            if cat:
+                found.append(dict(item, cat=cat))
+        if library == "movies" and len(videos_here) > 1 and folder != root:
+            found += [dict(v, cat="dup") for v in videos_here]
+    for group_items in episodes.values():
+        if len(group_items) > 1:
+            found += [dict(v, cat="dup") for v in group_items]
+    found = [i for i in found if not any(k in i["path"].lower() for k in keep)]
+    found.sort(key=lambda i: (i["group"].lower(), i["name"].lower()))
+    return found
+
+
+def inside(base, rel):
+    """Join rel to base and refuse anything that would leave base."""
+    path = os.path.realpath(os.path.join(base, rel))
+    if not path.startswith(os.path.realpath(base) + os.sep):
+        raise ValueError("path outside the library: %s" % rel)
+    return path
+
+
+def quarantine(library, paths):
+    allowed = {i["path"] for i in scan(library)}  # only what a fresh scan lists
+    root = os.path.realpath(os.path.join(DATA, LIBRARIES[library]))
+    moved, errors, stamps = 0, [], read_json("junked.json", {})
+    for rel in paths:
+        if rel not in allowed:
+            errors.append(rel + ": not in the current scan")
+            continue
+        try:
+            source, target = inside(DATA, rel), inside(JUNK, rel)
+            if os.path.exists(target):
+                raise OSError("already in junk")
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            os.rename(source, target)
+            moved += 1
+            stamps[rel] = time.time()  # for "delete from junk after N days"
+            prune(os.path.dirname(source), root)
+        except (OSError, ValueError) as e:
+            errors.append("%s: %s" % (rel, e))
+    if moved:
+        try:
+            write_json("junked.json", stamps)
+        except OSError as e:
+            errors.append("files moved, but the config folder is not writable: %s" % e)
+    return {"done": moved, "errors": errors[:20]}
+
+
+def prune(folder, stop):
+    """Remove folders left empty, never the library folder itself."""
+    while folder != stop and folder.startswith(stop + os.sep):
+        try:
+            os.rmdir(folder)
+        except OSError:
+            return
+        folder = os.path.dirname(folder)
+
+
+def junk_list():
+    items = []
+    for folder, dirs, files in os.walk(JUNK):
+        names = files if files or dirs or folder == JUNK else [""]  # "" = an empty folder that was cleaned
+        for name in names:
+            path = os.path.join(folder, name) if name else folder
+            rel = os.path.relpath(path, JUNK).replace(os.sep, "/")
+            lib = next((k for k, v in LIBRARIES.items() if rel.startswith(v + "/")), "tv")
+            parts = rel[len(LIBRARIES[lib]) + 1:].split("/")
+            top = parts[0] if len(parts) > 1 or not name else os.path.splitext(parts[0])[0]
+            title, year = title_of(top)
+            items.append({"path": rel, "lib": lib, "group": title, "year": year, "folder": parts[0] if len(parts) > 1 else "",
+                          "name": "/".join(parts[1:]) or parts[0], "size": os.path.getsize(path) if name else 0, "cat": "junked"})
+    return sorted(items, key=lambda i: i["path"].lower())
+
+
+def everything():
+    disk = shutil.disk_usage(DATA)
+    return {"tv": scan("tv"), "movies": scan("movies"), "junk": junk_list(),
+            "disk": {"used": disk.used, "total": disk.total}, "readOnly": READ_ONLY,
+            "settings": settings(), "runs": read_json("runs.json", [])[:5],
+            "next": next_run(settings()["schedule"], datetime.datetime.now()).strftime("%a %d %b, %H:%M") if settings()["schedule"]["on"] else ""}
+
+
+# --- names and posters (TMDB if a key is set, else TVmaze for TV) -----------
+ART_LOCK = threading.Lock()
+
+
+def fetch(url, limit=5 * MB, headers={}):
+    request = urllib.request.Request(url, headers={"User-Agent": "media-cleaner/1.0", **headers})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return response.read(limit)
+
+
+def look_up(library, title, year):
+    """Return (official title, year, poster URL) or None."""
+    q = urllib.parse.quote(title)
+    if SEERR_URL and SEERR_KEY:
+        wanted = "tv" if library == "tv" else "movie"
+        results = json.loads(fetch(SEERR_URL + "/api/v1/search?query=" + q, headers={"X-Api-Key": SEERR_KEY}))["results"]
+        hits = [r for r in results if r.get("mediaType") == wanted and r.get("posterPath")]
+        if year and library == "movies":
+            hits.sort(key=lambda r: not (r.get("releaseDate") or "").startswith(year))
+        if hits:
+            hit = hits[0]
+            date = hit.get("firstAirDate") or hit.get("releaseDate") or ""
+            return hit.get("name") or hit.get("title"), date[:4], "https://image.tmdb.org/t/p/w342" + hit["posterPath"]
+    elif TMDB_KEY:
+        kind, datefield = ("tv", "first_air_date") if library == "tv" else ("movie", "release_date")
+        extra = ("&year=" + year) if year and library == "movies" else ""
+        hits = json.loads(fetch("https://api.themoviedb.org/3/search/%s?api_key=%s&query=%s%s" % (kind, TMDB_KEY, q, extra)))["results"]
+        if hits and hits[0].get("poster_path"):
+            hit = hits[0]
+            return hit.get("name") or hit.get("title"), (hit.get(datefield) or "")[:4], "https://image.tmdb.org/t/p/w342" + hit["poster_path"]
+    elif library == "tv":
+        hit = json.loads(fetch("https://api.tvmaze.com/singlesearch/shows?q=" + q))
+        if hit.get("image"):
+            return hit["name"], (hit.get("premiered") or "")[:4], hit["image"]["medium"]
+    return None
+
+
+def art(library, title, year, folder):
+    """Poster for one card: the folder's own poster.jpg, else the cached or looked-up one."""
+    key = hashlib.sha256(("%s|%s|%s|%d" % (library, title.lower(), year, bool(TMDB_KEY or SEERR_KEY))).encode()).hexdigest()[:24]
+    posters = os.path.join(CONFIG, "posters")
+    meta, image = os.path.join(posters, key + ".json"), os.path.join(posters, key + ".jpg")
+    try:
+        with open(meta, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        pass
+    result = {"title": title, "year": year, "poster": None}
+    try:
+        os.makedirs(posters, exist_ok=True)
+        local = None
+        if folder:
+            for name in ("poster.jpg", "folder.jpg"):
+                path = os.path.join(DATA, LIBRARIES[library], folder, name)
+                if os.path.isfile(path) and not os.path.islink(path):
+                    local = path
+                    break
+        if local:
+            shutil.copyfile(inside(DATA, os.path.relpath(local, DATA)), image)
+            result["poster"] = "poster/%s.jpg" % key
+        elif ONLINE:
+            with ART_LOCK:  # one request at a time: kind to the free services
+                hit = look_up(library, title, year)
+                if hit:
+                    with open(image, "wb") as f:
+                        f.write(fetch(hit[2]))
+                    result = {"title": hit[0], "year": hit[1], "poster": "poster/%s.jpg" % key}
+        with open(meta, "w", encoding="utf-8") as f:
+            json.dump(result, f)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:  # unknown title: remember that, do not ask again
+            with open(meta, "w", encoding="utf-8") as f:
+                json.dump(result, f)
+    except (OSError, ValueError, KeyError):
+        pass  # offline: try again next time
+    return result
+
+
+def restore(paths):
+    done, errors = 0, []
+    for rel in paths:
+        try:
+            source, target = inside(JUNK, rel), inside(DATA, rel)
+            if os.path.exists(target):
+                raise OSError("a file with that name is already there")
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            os.rename(source, target)
+            done += 1
+            prune(os.path.dirname(source), os.path.realpath(JUNK))
+        except (OSError, ValueError) as e:
+            errors.append("%s: %s" % (rel, e))
+    return {"done": done, "errors": errors[:20]}
+
+
+def delete_junk(older_than_days=0):
+    """Erase from junk only: all of it, or what has been there longer than N days."""
+    items = junk_list()
+    if older_than_days:
+        stamps, limit = read_json("junked.json", {}), time.time() - older_than_days * 86400
+        items = [i for i in items if stamps.get(i["path"], time.time()) < limit]
+    done = 0
+    for item in items:
+        try:
+            path = inside(JUNK, item["path"])
+            os.rmdir(path) if os.path.isdir(path) else os.remove(path)
+            done += 1
+            prune(os.path.dirname(path), os.path.realpath(JUNK))
+        except (OSError, ValueError):
+            pass
+    return {"done": done, "errors": []}
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"  # keep the connection open: every reply states its length
+
+    def reply(self, code, body, kind="application/json"):
+        data = body if isinstance(body, bytes) else body.encode("utf-8", "replace")
+        squeeze = len(data) > 2000 and not kind.startswith("image/j") and "gzip" in self.headers.get("Accept-Encoding", "")
+        if squeeze:
+            data = gzip.compress(data, 5)
+        self.send_response(code)
+        if squeeze:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Type", kind if isinstance(body, bytes) else kind + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        if code == 401:
+            self.send_header("WWW-Authenticate", 'Basic realm="Media cleaner"')
+            self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def allowed(self):
+        head = self.headers.get("Authorization", "")
+        try:
+            given = base64.b64decode(head.split(" ", 1)[1]).decode().split(":", 1)[1]
+        except Exception:
+            given = ""
+        if hmac.compare_digest(given.encode(), PASSWORD.encode()):
+            return True
+        self.reply(401, "password needed", "text/plain")
+        return False
+
+    def do_GET(self):
+        if not self.allowed():
+            return
+        url = urllib.parse.urlsplit(self.path)
+        if url.path == "/":
+            with open(UI, "rb") as f:
+                return self.reply(200, f.read(), "text/html")
+        if url.path == "/api/all":
+            return self.reply(200, json.dumps(everything()))
+        if url.path == "/api/art":
+            get = dict(urllib.parse.parse_qsl(url.query))
+            if get.get("lib") in LIBRARIES and get.get("title"):
+                folder = get.get("folder", "")
+                if "/" in folder or "\\" in folder or folder in (".", ".."):
+                    folder = ""
+                return self.reply(200, json.dumps(art(get["lib"], get["title"], get.get("year", ""), folder)))
+        if url.path == "/logo.svg":
+            with open(os.path.join(os.path.dirname(UI), "logo.svg"), "rb") as f:
+                return self.reply(200, f.read(), "image/svg+xml")
+        m = re.match(r"^/poster/([0-9a-f]{24})\.jpg$", url.path)
+        if m:
+            try:
+                with open(os.path.join(CONFIG, "posters", m.group(1) + ".jpg"), "rb") as f:
+                    return self.reply(200, f.read(), "image/jpeg")
+            except OSError:
+                pass
+        self.reply(404, "not found", "text/plain")
+
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))  # read first, or a refusal resets the connection
+        if not self.allowed():
+            return
+        if self.headers.get("X-Cleaner") != "1":  # another website cannot send this header
+            return self.reply(403, "refused", "text/plain")
+        if READ_ONLY:
+            return self.reply(200, json.dumps({"done": 0, "errors": ["preview mode: nothing was changed"]}))
+        try:
+            self.act(json.loads(raw or b"{}"))
+        except Exception as e:  # always answer, so the page can show what went wrong
+            self.reply(200, json.dumps({"done": 0, "errors": [str(e)]}))
+
+    def act(self, body):
+        if self.path == "/api/settings":
+            write_json("settings.json", clean_settings(body))
+            return self.reply(200, json.dumps({"done": 1, "errors": []}))
+        if self.path == "/api/run":
+            entry = run_auto("run now")
+            return self.reply(200, json.dumps({"done": entry["moved"], "errors": [entry["note"]] if entry["note"] else []}))
+        if self.path == "/api/quarantine" and body.get("lib") in LIBRARIES:
+            with LOCK:
+                return self.reply(200, json.dumps(quarantine(body["lib"], body.get("paths", []))))
+        if self.path == "/api/restore":
+            with LOCK:
+                return self.reply(200, json.dumps(restore(body.get("paths", []))))
+        if self.path == "/api/delete":
+            with LOCK:
+                return self.reply(200, json.dumps(delete_junk()))
+        self.reply(404, "not found", "text/plain")
+
+
+if __name__ == "__main__":
+    if not PASSWORD:
+        raise SystemExit("Set CLEANER_PASSWORD in the stack's .env file.")
+    os.umask(0o002)
+    threading.Thread(target=scheduler, daemon=True).start()
+    print("Media cleaner on port", PORT, "data:", DATA, flush=True)
+    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

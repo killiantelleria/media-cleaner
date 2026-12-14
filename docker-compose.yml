@@ -1,0 +1,26 @@
+services:
+  media-cleaner:
+    build: .
+    image: media-cleaner:local
+    container_name: media-cleaner
+    # user id and group id that own your media files (99:100 = nobody:users on Unraid)
+    user: "${PUID:-99}:${PGID:-100}"
+    ports:
+      - "${PORT:-8787}:8787"
+    environment:
+      CLEANER_PASSWORD: ${CLEANER_PASSWORD:?set it in .env}
+      TV_DIR: ${TV_DIR:-media/tv}
+      MOVIES_DIR: ${MOVIES_DIR:-media/movies}
+      SEERR_URL: ${SEERR_URL:-}
+      SEERR_API_KEY: ${SEERR_API_KEY:-}
+      TMDB_API_KEY: ${TMDB_API_KEY:-}
+      POSTERS_ONLINE: ${POSTERS_ONLINE:-1}
+      READ_ONLY: ${READ_ONLY:-0}
+      TZ: ${TZ:-Etc/UTC}
+    volumes:
+      - ${DATA_DIR:?set it in .env}:/data
+      - ${CONFIG_DIR:-./config}:/config
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
