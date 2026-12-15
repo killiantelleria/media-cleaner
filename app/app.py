@@ -5,7 +5,7 @@ Nothing is removed by a scan. "Move to junk" only renames files into JUNK (same 
 instant, restorable). Only "Delete for good" erases, and only inside JUNK.
 Standard library only.
 """
-import base64, datetime, gzip, hashlib, hmac, json, os, re, shutil, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, datetime, gzip, hashlib, hmac, json, os, re, shutil, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DATA = os.path.realpath(os.environ.get("DATA_DIR", "/data"))
@@ -37,6 +37,17 @@ TAIL = re.compile(r"[ ._\-\[(]*(S\d{1,2}(E\d{1,3})?|\d{3,4}p|(19|20)\d{2}|BluRay
 PART = re.compile(r"(^|[ ._\-\[(])(cd|disc|disk|part|pt)[ ._\-]?\d+([ ._\-\])]|$)", re.I)
 
 
+def part_number(filename):
+    m = PART.search(os.path.splitext(filename)[0])
+    return int(re.search(r"\d+", m.group(0)).group(0)) if m else 0
+
+
+def part_key(filename):
+    """Parts of one film share a key: 'Braveheart [HDRip][CD2].avi' -> ('braveheart', '')."""
+    stem = os.path.splitext(filename)[0]
+    return film_key(PART.sub(" ", stem) + ".x") if PART.search(stem) else None
+
+
 def film_key(filename):
     """Same film = same title and year. 'Bad.Boys.II.2003.1080p.mp4' -> ('bad boys ii', '2003'); parts (CD1, part 2) -> None."""
     stem = os.path.splitext(filename)[0]
@@ -59,7 +70,8 @@ def title_of(name):
 
 
 # --- settings (CONFIG/settings.json) ---------------------------------------
-CATEGORIES = ("junk", "image", "sample", "folder", "extra", "other")  # "dup" is never low risk
+CATEGORIES = ("junk", "image", "sample", "folder", "extra", "other")  # "dup" and "parts" are never low risk
+_UNUSED = ()  # "dup" is never low risk
 DEFAULTS = {
     "low": {"junk": True, "image": True, "sample": True, "folder": True, "extra": False, "other": False},
     "extensions": sorted(JUNK_EXT),   # file types counted as junk
@@ -176,7 +188,7 @@ def scheduler():
 def scan(library):
     """Return the files worth looking at, each with a category. The settings decide which are low risk."""
     root = os.path.join(DATA, LIBRARIES[library])
-    found, episodes, holds_files, films = [], {}, set(), {}
+    found, episodes, holds_files, films, parts = [], {}, set(), {}, {}
     prefs = settings()
     junk_ext, keep = set(prefs["extensions"]), [k.lower() for k in prefs["keep"]]
     for folder, dirs, files in os.walk(root, topdown=False):
@@ -221,16 +233,23 @@ def scan(library):
                     hit = EPISODE.search(name)
                     if library == "tv" and hit:
                         episodes.setdefault((title.lower(), hit.group(1).upper()), []).append(item)
-                    key = film_key(name) if library == "movies" else None
-                    if key:
-                        films.setdefault(key, []).append(item)
+                    if library == "movies":
+                        key = film_key(name)
+                        if key:
+                            films.setdefault(key, []).append(item)
+                        elif part_key(name):
+                            parts.setdefault((os.path.dirname(path), part_key(name)), []).append(item)
             elif ext not in SUBS:
                 cat = "other"
             if cat:
                 found.append(dict(item, cat=cat))
     for group_items in list(episodes.values()) + list(films.values()):
         if len(group_items) > 1:
-            found += [dict(v, cat="dup") for v in group_items]
+            name = min((v["group"] for v in group_items), key=len)  # copies in differently named folders still show as ONE title
+            found += [dict(v, cat="dup", group=name) for v in group_items]
+    for group_items in parts.values():
+        if len(group_items) > 1:
+            found += [dict(v, cat="parts") for v in group_items]
     found = [i for i in found if not any(k in i["path"].lower() for k in keep)]
     found.sort(key=lambda i: (i["group"].lower(), i["name"].lower()))
     return found
@@ -303,6 +322,75 @@ def everything():
             "disk": {"used": disk.used, "total": disk.total}, "readOnly": READ_ONLY,
             "settings": settings(), "runs": read_json("runs.json", [])[:5],
             "next": next_run(settings()["schedule"], datetime.datetime.now()).strftime("%a %d %b, %H:%M") if settings()["schedule"]["on"] else ""}
+
+
+# --- joining the parts of one film (needs ffmpeg) ---------------------------
+JOBS = {}
+
+
+def probe_seconds(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+                         capture_output=True, text=True, timeout=120).stdout.strip()
+    return float(out)
+
+
+def join_job(job, library, paths):
+    try:
+        listed = {i["path"]: i for i in scan(library) if i["cat"] == "parts"}
+        items = [listed[p] for p in paths if p in listed]
+        folders = {os.path.dirname(i["path"]) for i in items}
+        titles = {(i["group"], i["year"]) for i in items}
+        if len(items) != len(paths) or len(items) < 2 or len(folders) != 1 or len(titles) != 1:
+            raise ValueError("choose the parts of ONE film from the same folder")
+        items.sort(key=lambda i: part_number(os.path.basename(i["path"])))
+        numbers = [part_number(os.path.basename(i["path"])) for i in items]
+        if numbers != list(range(numbers[0], numbers[0] + len(numbers))):
+            raise ValueError("a part is missing in the sequence %s" % numbers)
+        title, year = titles.pop()
+        year = year or (part_key(os.path.basename(items[0]["path"])) or ("", ""))[1]  # the year is often only in the file name
+        folder = inside(DATA, folders.pop())
+        out = os.path.join(folder, "%s%s.mkv" % (title, " (%s)" % year if year else ""))
+        if os.path.exists(out):
+            raise ValueError("%s already exists" % os.path.basename(out))
+        sources = [inside(DATA, i["path"]) for i in items]
+        total = sum(probe_seconds(s) for s in sources)
+        listfile = os.path.join(CONFIG, "join-%s.txt" % job["id"])
+        with open(listfile, "w", encoding="utf-8") as f:
+            f.write("".join("file '%s'\n" % s.replace("'", "'\\''") for s in sources))
+        tmp = out + ".part"
+        job["msg"] = "joining %d parts" % len(sources)
+        proc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", listfile, "-map", "0", "-c", "copy",
+                                 "-f", "matroska", "-progress", "pipe:1", tmp], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for line in proc.stdout:
+            if line.startswith("out_time_us=") and line.strip().split("=")[1].lstrip("-").isdigit() and total:
+                job["progress"] = min(99, int(100 * int(line.strip().split("=")[1]) / 1e6 / total))
+        if proc.wait() != 0:
+            raise RuntimeError(proc.stderr.read()[-300:] or "ffmpeg failed")
+        os.remove(listfile)
+        if abs(probe_seconds(tmp) - total) > 3:
+            raise RuntimeError("the joined file is %.0f s, the parts add up to %.0f s: parts kept" % (probe_seconds(tmp), total))
+        os.rename(tmp, out)
+        with LOCK:
+            moved = quarantine(library, [i["path"] for i in items])
+        job.update(status="done", progress=100, msg="joined into %s; %d parts moved to Junk" % (os.path.basename(out), moved["done"]))
+    except Exception as e:  # leave the parts exactly as they were
+        for leftover in (locals().get("tmp"), locals().get("listfile")):
+            if leftover and os.path.exists(leftover):
+                os.remove(leftover)
+        job.update(status="failed", msg=str(e)[:300])
+
+
+def start_join(library, paths):
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        return {"done": 0, "errors": ["ffmpeg is not installed in this container"]}
+    if READ_ONLY:
+        return {"done": 0, "errors": ["preview mode: nothing was changed"]}
+    if any(j["status"] == "running" for j in JOBS.values()):
+        return {"done": 0, "errors": ["another join is already running"]}
+    job = {"id": str(int(time.time())), "status": "running", "progress": 0, "msg": "starting"}
+    JOBS[job["id"]] = job
+    threading.Thread(target=join_job, args=(job, library, list(paths)), daemon=True).start()
+    return {"done": 0, "errors": [], "job": job["id"]}
 
 
 # --- names and posters (TMDB if a key is set, else TVmaze for TV) -----------
@@ -454,6 +542,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             with open(UI, "rb") as f:
                 return self.reply(200, f.read(), "text/html")
+        if url.path == "/api/jobs":
+            return self.reply(200, json.dumps(list(JOBS.values())[-5:]))
         if url.path == "/api/all":
             return self.reply(200, json.dumps(everything()))
         if url.path == "/api/art":
@@ -498,6 +588,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/quarantine" and body.get("lib") in LIBRARIES:
             with LOCK:
                 return self.reply(200, json.dumps(quarantine(body["lib"], body.get("paths", []))))
+        if self.path == "/api/join" and body.get("lib") in LIBRARIES:
+            return self.reply(200, json.dumps(start_join(body["lib"], body.get("paths", []))))
         if self.path == "/api/restore":
             with LOCK:
                 return self.reply(200, json.dumps(restore(body.get("paths", []))))

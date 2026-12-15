@@ -43,6 +43,16 @@ mk("media/movies/Heat (1995)/Heat.1995.720p.mkv", 900*MB); mk("media/movies/Heat
 assert app.film_key("Bad.Boys.II.2003.1080.BluRay.X264.YIFY.mp4") == ("bad boys ii", "2003") and app.film_key("Braveheart [HDRip][CD1].avi") is None
 found_dups = sorted(i["name"] for i in app.scan("movies") if i["cat"] == "dup")
 assert len(found_dups) == 2 and all("Heat" in n for n in found_dups), found_dups
+parts_found = sorted(i["name"] for i in app.scan("movies") if i["cat"] == "parts")
+assert parts_found == ["Braveheart [HDRip][CD1].avi", "Braveheart [HDRip][CD2].avi"], parts_found
+assert app.part_number("Braveheart [HDRip][CD2].avi") == 2 and app.part_key("Braveheart [HDRip][CD1].avi") == app.part_key("Braveheart [HDRip][CD2].avi")
+job = {"id": "t", "status": "running", "progress": 0, "msg": ""}; app.join_job(job, "movies", [])
+assert job["status"] == "failed", job
+# the same film in two differently named folders is ONE card
+mk("media/movies/www.Site.org - Dune 2021/Dune.2021.720p.mkv", 900*MB); mk("media/movies/Dune (2021)/Dune.2021.1080p.mkv", 900*MB)
+dune = [i for i in app.scan("movies") if "Dune" in i["name"]]
+assert len(dune) == 2 and len({i["group"] for i in dune}) == 1, dune
+for fol in ("www.Site.org - Dune 2021", "Dune (2021)"): shutil.rmtree(os.path.join(d, "media/movies", fol))
 for folder in ("Bad Boys", "Braveheart", "Heat (1995)", "Heat 1995 1080p"):
     shutil.rmtree(os.path.join(d, "media/movies", folder))
 movie = app.scan("movies")
@@ -70,6 +80,25 @@ before = len(app.junk_list())
 assert app.delete_junk(30)["done"] == 0 and len(app.junk_list()) == before
 stamps = app.read_json("junked.json", {}); stamps[show + "new.txt"] = 0; app.write_json("junked.json", stamps)
 assert app.delete_junk(30)["done"] == 1 and len(app.junk_list()) == before - 1
+
+import shutil as _sh
+if _sh.which("ffmpeg") and _sh.which("ffprobe"):
+    import subprocess
+    keep_mb = app.MB; app.MB = 1024   # tiny files count as "big" for this test
+    for n in (1, 2):
+        sub_dir = os.path.join(d, "media/movies/Short Film"); os.makedirs(sub_dir, exist_ok=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=3:size=320x240:rate=15", "-f", "lavfi", "-i", "sine=duration=3",
+                        "-c:v", "mpeg4", "-q:v", "2", "-shortest", os.path.join(sub_dir, "Short Film (2000) [CD%d].avi" % n)], check=True)
+    ps = [i["path"] for i in app.scan("movies") if i["cat"] == "parts"]
+    assert len(ps) == 2, ps
+    job = {"id": "j1", "status": "running", "progress": 0, "msg": ""}; app.join_job(job, "movies", ps)
+    assert job["status"] == "done", job
+    assert os.path.exists(os.path.join(d, "media/movies/Short Film/Short Film (2000).mkv"))
+    assert sum(1 for j in app.junk_list() if "Short Film" in j["path"]) == 2
+    jl = app.probe_seconds(os.path.join(d, "media/movies/Short Film/Short Film (2000).mkv")); assert abs(jl - 6) < 1, jl
+    app.MB = keep_mb
+    shutil.rmtree(os.path.join(d, "media/movies/Short Film")); shutil.rmtree(os.path.join(d, "_junk/media/movies/Short Film"))
+    print("join tested end to end")
 
 srv = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler); threading.Thread(target=srv.serve_forever, daemon=True).start()
 app.Handler.log_message = lambda *x: None
