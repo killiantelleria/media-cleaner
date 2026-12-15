@@ -162,6 +162,22 @@ assert os.path.exists(os.path.join(d, col, "poster.jpg")), "other files stay beh
 u = app.split_undo(); assert u["done"] == 8 and not u["errors"], u
 assert os.path.exists(os.path.join(d, col, "Bad.Boys.1995.1080p.mkv")) and os.path.exists(os.path.join(d, "media/movies/Loose.Film.2010.720p.mkv")) and len(app.split_plan("movies")) == 6
 shutil.rmtree(os.path.join(d, "media/movies/Bad Boys Collection")); shutil.rmtree(os.path.join(d, "media/movies/Braveheart Set")); shutil.rmtree(os.path.join(d, "media/movies/Single (2001)")); os.remove(os.path.join(d, "media/movies/Loose.Film.2010.720p.mkv"))
+# Plex: the rescan goes to the right libraries, with the token in a header
+import http.server as _hs
+seen = []
+class FakePlex(_hs.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        seen.append((self.path, self.headers.get("X-Plex-Token")))
+        body = b'{"MediaContainer": {"Directory": [{"key": "1", "type": "movie"}, {"key": "2", "type": "show"}, {"key": "3", "type": "photo"}]}}'
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+fp = _hs.ThreadingHTTPServer(("127.0.0.1", 0), FakePlex); threading.Thread(target=fp.serve_forever, daemon=True).start()
+app.PLEX_URL, app.PLEX_TOKEN = "http://127.0.0.1:%d" % fp.server_port, "secret"
+assert app.plex_scan("movies") == {"done": 1, "errors": []} and ("/library/sections/1/refresh", "secret") in seen and not any("/2/" in p for p, _ in seen)
+assert app.plex_scan(None)["done"] == 2 and all("secret" not in p for p, _ in seen), "token only in the header"
+app.PLEX_URL = "http://127.0.0.1:1"; assert app.plex_scan("tv")["errors"]
+app.PLEX_URL = app.PLEX_TOKEN = ""; assert app.plex_scan()["errors"] and app.settings()["plexAuto"] is True
+fp.shutdown()
 # ignore: one copy of a pair is kept, the pair stops being a duplicate; undo brings it back
 mk("media/tv/Show A/S09/Show A S09E01.mkv", 400*MB); mk("media/tv/Show A/S09/Show A S09E01 alternate ending.mkv", 400*MB)
 pair = [i for i in app.scan("tv") if "S09E01" in i["name"]]; assert len(pair) == 2 and all(i["cat"] == "dup" for i in pair), pair
@@ -182,7 +198,7 @@ def get(path, pw="pw", data=None, extra={}):
         with urllib.request.urlopen(req) as res: return res.status, res.read()
     except urllib.error.HTTPError as e: return e.code, b""
 assert get("")[0] == 200 and get("", pw="bad")[0] == 401
-code, body = get("api/all"); assert code == 200 and set(json.loads(body)) == {"tv", "movies", "junk", "disk", "readOnly", "settings", "runs", "next", "ignored"}
+code, body = get("api/all"); assert code == 200 and set(json.loads(body)) == {"tv", "movies", "junk", "disk", "readOnly", "settings", "runs", "next", "ignored", "plex"}
 assert get(a["poster"])[0] == 200 and get("poster/../app.py")[0] == 404
 assert get("api/delete", data=b"{}")[0] == 403
 app.READ_ONLY = True

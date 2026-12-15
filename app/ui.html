@@ -81,7 +81,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:rgb(var(--accent));curs
 const CATS={junk:['Junk files',1],image:['Loose images',1],sample:['Samples',1],folder:['Empty folders',1],dup:['Duplicates',0],parts:['Multi-part films',0],extra:['Extras',0],other:['Other files',0]};
 const ICON={tv:'<rect x="3" y="7" width="18" height="12" rx="2"/><path d="m8 3 4 4 4-4"/>',movies:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',junk:'<path d="M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3"/>',gear:'<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>',broom:'<path d="m19 4-7 7M9 10l5 5-3 6-8-8zM6 16l2-2"/>',x:'<path d="M6 6l12 12M18 6 6 18"/>'};
 const svg=k=>'<svg viewBox="0 0 24 24">'+ICON[k]+'</svg>';
-const files=[]; let disk={used:0,total:1}, readOnly=false, prefs=null, runs=[], nextRun='', ignoredList=[];
+const files=[]; let disk={used:0,total:1}, readOnly=false, prefs=null, runs=[], nextRun='', ignoredList=[], plexSet=false;
 let tab='tv', cat=null, q='', openGroup=null;
 const picked=new Set();
 const safe=f=>!!CATS[f.cat]&&CATS[f.cat][1]===1;
@@ -103,6 +103,7 @@ function renderNav(){
  [['tv','TV shows'],['movies','Movies'],['junk','Junk']].forEach(([k,t])=>{const n=files.filter(f=>k==='junk'?f.junked:(!f.junked&&f.lib===k)).length;
   const b=h('button',{className:'nav'+(tab===k?' on':''),onclick:()=>go(k)}); b.innerHTML=svg(k)+t+'<small>'+n+'</small>'; $('nav').append(b)});
  const og=h('button',{className:'nav'+(tab==='organise'?' on':''),onclick:()=>go('organise')}); og.innerHTML=svg('movies')+'Organise'; $('nav').append(og);
+ if(plexSet){const px=h('button',{className:'nav',title:'Ask Plex to rescan its libraries',onclick:async()=>{const r=await (await fetch('api/plex-scan',{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:'{}'})).json(); toast(r.errors.length?r.errors[0]:'Plex is rescanning')}}); px.innerHTML=svg('gear')+'Update Plex'; $('nav').append(px)}
  const st=h('button',{className:'nav'+(tab==='settings'?' on':''),onclick:()=>go('settings')}); st.innerHTML=svg('gear')+'Settings'; $('nav').append(st);
  $('nav').insertAdjacentHTML('beforeend','<div class="disk">Disk<div class="meter"><i style="width:'+Math.round(100*disk.used/disk.total)+'%"></i></div>'+(disk.used/1e12).toFixed(1)+' of '+(disk.total/1e12).toFixed(1)+' TB used</div>');
 }
@@ -192,7 +193,7 @@ function askDelete(){const all=inTab(); modal('Delete '+all.length+' files for g
 let timer; function toast(text,undo){const t=$('toast'); t.replaceChildren(h('span',{textContent:text})); if(undo)t.append(h('button',{textContent:'Undo',onclick:()=>{undo();t.classList.remove('show')}})); t.classList.add('show'); clearTimeout(timer); timer=setTimeout(()=>t.classList.remove('show'),6000)}
 async function load(){
  $('content').innerHTML='<div class="empty"><b>Scanning your library</b>This can take a minute.</div>';
- const d=await (await fetch('api/all')).json(); disk=d.disk; readOnly=d.readOnly; prefs=d.settings; runs=d.runs; nextRun=d.next; ignoredList=d.ignored||[]; files.length=0;
+ const d=await (await fetch('api/all')).json(); disk=d.disk; readOnly=d.readOnly; prefs=d.settings; runs=d.runs; nextRun=d.next; ignoredList=d.ignored||[]; plexSet=!!(d.plex&&d.plex.set); files.length=0;
  Object.keys(prefs.low).forEach(k=>CATS[k][1]=prefs.low[k]?1:0);
  ['tv','movies'].forEach(lib=>{const seen=new Set(); d[lib].forEach(f=>{if(seen.has(f.path))return; seen.add(f.path); files.push({...f,id:f.path,lib,junked:false})})});
  d.junk.forEach(f=>files.push({...f,id:'junk:'+f.path,junked:true}));
@@ -232,6 +233,11 @@ p.append(h('h3',{textContent:'Duplicates: which copy to suggest keeping'}));
  const hv=h('select',{className:'field',ariaLabel:'HEVC'}); [[true,'Prefer HEVC (x265): smaller files, same quality'],[false,'Ignore the encoding']].forEach(([v,x])=>hv.append(h('option',{value:String(v),textContent:x,selected:s.dupHevc===v}))); hv.onchange=()=>s.dupHevc=hv.value==='true';
  const sz2=h('select',{className:'field',ariaLabel:'Size'}); [['smaller','Between equals, keep the smaller file'],['larger','Between equals, keep the larger file']].forEach(([v,x])=>sz2.append(h('option',{value:v,textContent:x,selected:s.dupSize===v}))); sz2.onchange=()=>s.dupSize=sz2.value;
  p.append(presets,res,h('div',{className:'inline'},so),h('div',{className:'inline'},hv),h('div',{className:'inline'},sz2),h('p',{className:'sub',textContent:'With nothing ticked, the highest resolution wins. This only suggests which boxes to tick: nothing is removed until you press Clean.'}));
+p.append(h('h3',{textContent:'Plex'}));
+ if(!plexSet)p.append(h('p',{className:'sub',textContent:'Not connected. Set PLEX_URL and PLEX_TOKEN in the stack to let the cleaner tell Plex to rescan after changes.'}));
+ else{const pa=h('input',{type:'checkbox',checked:s.plexAuto,ariaLabel:'Tell Plex'}); pa.onchange=()=>s.plexAuto=pa.checked;
+  p.append(h('label',{className:'opt'},pa,h('div',{},h('b',{textContent:'Tell Plex to rescan after every change'}),h('small',{textContent:'After a join, a move into folders, or cleaning videos.'}))),
+   h('div',{className:'inline'},h('button',{className:'btn',textContent:'Update Plex now',onclick:async()=>{const r=await (await fetch('api/plex-scan',{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:'{}'})).json(); toast(r.errors.length?r.errors[0]:'Plex is rescanning '+r.done+' libraries')}})))}
  p.append(h('h3',{textContent:'Kept (ignored) items: '+ignoredList.length}));
  if(!ignoredList.length)p.append(h('p',{className:'sub',textContent:'Nothing ignored. Use "Keep (ignore)" on files you want left alone, such as an alternate ending.'}));
  ignoredList.forEach(i=>p.append(h('div',{className:'opt'},h('div',{},h('b',{textContent:i.group+' / '+i.name}),h('small',{textContent:i.cat+', since '+i.when})),h('button',{className:'btn',textContent:'Stop ignoring',onclick:async()=>{await fetch('api/unignore',{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:JSON.stringify({lib:i.lib,paths:[i.path]})}); load()}}))));

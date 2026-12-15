@@ -15,6 +15,8 @@ CONFIG = os.environ.get("CONFIG_DIR", "/config")          # settings, run log, p
 TMDB_KEY = os.environ.get("TMDB_API_KEY", "")            # optional: your own free TMDB key
 SEERR_URL = os.environ.get("SEERR_URL", "").rstrip("/")  # optional: ask your own Seerr (no TMDB key needed)
 SEERR_KEY = os.environ.get("SEERR_API_KEY", "")
+PLEX_URL = os.environ.get("PLEX_URL", "").rstrip("/")     # optional: tell Plex to rescan after changes
+PLEX_TOKEN = os.environ.get("PLEX_TOKEN", "")
 ONLINE = os.environ.get("POSTERS_ONLINE", "1") == "1"    # 0 = never contact the internet
 READ_ONLY = os.environ.get("READ_ONLY", "0") == "1"      # 1 = look only, refuse every change
 HOST = os.environ.get("HOST", "0.0.0.0")
@@ -119,6 +121,7 @@ DEFAULTS = {
     "schedule": {"on": False, "every": "weekly", "day": 6, "time": "05:00"},
     "purgeDays": 0,                   # delete from junk after N days; 0 = never
     "limit": 2000,                    # a scheduled run stops if it would move more than this
+    "plexAuto": True,                 # tell Plex to rescan after the cleaner changes files (when Plex is set up)
     "dupGood": [720, 1080],           # which duplicate to suggest keeping: these resolutions are equally good
     "dupSource": True,                # ... then the better source: BluRay and WEB-DL over an HDTV capture (after the encoding)
     "dupHevc": True,                  # ... then prefer the HEVC (x265) encoding
@@ -172,6 +175,8 @@ def clean_settings(raw):
             pass
     if isinstance(raw.get("dupGood"), list):
         s["dupGood"] = sorted({int(r) for r in raw["dupGood"] if str(r).isdigit() and int(r) in (2160, 1080, 720, 480, 360)}, reverse=True)
+    if "plexAuto" in raw:
+        s["plexAuto"] = bool(raw["plexAuto"])
     if "dupSource" in raw:
         s["dupSource"] = bool(raw["dupSource"])
     if "dupHevc" in raw:
@@ -397,8 +402,34 @@ def everything():
     return {"tv": scan("tv"), "movies": scan("movies"), "junk": junk_list(),
             "disk": {"used": disk.used, "total": disk.total}, "readOnly": READ_ONLY,
             "settings": settings(), "runs": read_json("runs.json", [])[:5],
+            "plex": {"set": bool(PLEX_URL and PLEX_TOKEN)},
             "ignored": [dict(v, path=k) for k, v in sorted(read_json("ignored.json", {}).items())],
             "next": next_run(settings()["schedule"], datetime.datetime.now()).strftime("%a %d %b, %H:%M") if settings()["schedule"]["on"] else ""}
+
+
+# --- telling Plex (optional) ---------------------------------------------------
+def plex_scan(library=None):
+    """Ask Plex to rescan its movie and/or show libraries. The token goes in a header and is never shown."""
+    if not PLEX_URL or not PLEX_TOKEN:
+        return {"done": 0, "errors": ["Plex is not set up (PLEX_URL and PLEX_TOKEN)"]}
+    head = {"Accept": "application/json", "X-Plex-Token": PLEX_TOKEN}
+    try:
+        sections = json.loads(fetch(PLEX_URL + "/library/sections", headers=head))["MediaContainer"].get("Directory", [])
+        wanted = {"movies": ["movie"], "tv": ["show"], None: ["movie", "show"]}[library]
+        count = 0
+        for s in sections:
+            if s.get("type") in wanted:
+                fetch("%s/library/sections/%s/refresh" % (PLEX_URL, s["key"]), headers=head)
+                count += 1
+        return {"done": count, "errors": []}
+    except Exception as e:
+        return {"done": 0, "errors": ["Plex did not answer: %s" % str(e)[:120]]}
+
+
+def tell_plex(library):
+    """After a change: rescan in the background if the user wants that."""
+    if PLEX_URL and PLEX_TOKEN and settings()["plexAuto"]:
+        threading.Thread(target=plex_scan, args=(library,), daemon=True).start()
 
 
 # --- joining the parts of one film (needs ffmpeg) ---------------------------
@@ -483,6 +514,7 @@ def join_job(job, library, paths):
         os.rename(tmp, out)
         with LOCK:
             moved = quarantine(library, [i["path"] for i in items])
+        tell_plex(library)
         job.update(status="done", progress=100, msg="joined into %s and checked (same streams, %d joins and both ends play); %d parts moved to Junk" % (os.path.basename(out), len(sources) - 1, moved["done"]))
     except Exception as e:  # leave the parts exactly as they were
         for leftover in (locals().get("tmp"), locals().get("listfile")):
@@ -602,6 +634,7 @@ def split_apply(library, ids):
                 errors.append("%s: %s" % (fid.split("/")[-1], e))
         if journal:
             write_json("splits.json", {"when": datetime.datetime.now().strftime("%d %b %Y %H:%M"), "moves": journal})
+            tell_plex(library)
     return {"done": done, "errors": errors[:20]}
 
 
@@ -822,6 +855,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps(ignore(body.get("lib", ""), body.get("paths", []), self.path == "/api/unignore")))
         if self.path == "/api/split":
             return self.reply(200, json.dumps(split_apply("movies", body.get("ids", []))))
+        if self.path == "/api/plex-scan":
+            return self.reply(200, json.dumps(plex_scan(None)))
         if self.path == "/api/split-undo":
             return self.reply(200, json.dumps(split_undo()))
         if self.path == "/api/run":
@@ -829,7 +864,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps({"done": entry["moved"], "errors": [entry["note"]] if entry["note"] else []}))
         if self.path == "/api/quarantine" and body.get("lib") in LIBRARIES:
             with LOCK:
-                return self.reply(200, json.dumps(quarantine(body["lib"], body.get("paths", []))))
+                result = quarantine(body["lib"], body.get("paths", []))
+            if result["done"]:
+                tell_plex(body["lib"])
+            return self.reply(200, json.dumps(result))
         if self.path == "/api/join" and body.get("lib") in LIBRARIES:
             return self.reply(200, json.dumps(start_join(body["lib"], body.get("paths", []))))
         if self.path == "/api/restore":
