@@ -876,6 +876,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Type", kind if isinstance(body, bytes) else kind + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")  # the page and the data are always fetched fresh (a phone kept showing an old copy)
         if code == 401:
             self.send_header("WWW-Authenticate", 'Basic realm="Media cleaner"')
             self.send_header("Connection", "close")
