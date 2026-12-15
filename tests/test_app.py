@@ -103,7 +103,7 @@ if _sh.which("ffmpeg") and _sh.which("ffprobe"):
 # which duplicate to suggest keeping: all of it comes from the settings
 mk_ = lambda n, mb: {"path": "media/tv/X/" + n, "size": mb * MB}
 ark = [mk_("The Ark S03E06 720p AMZN WEB-DL.mkv", 1230), mk_("The.Ark.S03E06.1080p.HEVC.x265.mkv", 481), mk_("The Ark S03E06 360p.mkv", 150), mk_("The Ark S03E06 2160p.mkv", 9000)]
-space = {"good": [1080, 720], "hevc": True, "size": "smaller"}
+space = {"good": [1080, 720], "source": True, "hevc": True, "size": "smaller"}
 best = lambda items, rank: max(items, key=lambda v: app.keep_score(v, rank))["path"]
 assert best(ark, space).endswith("1080p.HEVC.x265.mkv")
 assert best(ark, {"good": [], "hevc": True, "size": "larger"}).endswith("2160p.mkv"), "no good list: highest resolution wins"
@@ -112,6 +112,10 @@ two = [mk_("Show S01E01 720p x264.mkv", 900), mk_("Show S01E01 1080p x264.mkv", 
 assert best(two, space).endswith("720p x264.mkv") and best(two, {**space, "size": "larger"}).endswith("1080p x264.mkv")
 heva = [mk_("S 720p x264.mkv", 500), mk_("S 720p x265.mkv", 900)]
 assert best(heva, space).endswith("x265.mkv") and best(heva, {**space, "hevc": False}).endswith("720p x264.mkv")
+assert [app.source_of(n) for n in ("S 720p HDTV x264.mkv", "S 720p AMZN WEB-DL.mkv", "S.720p.WEBRip.mkv", "S 1080p BluRay.mkv", "S 720p.mkv", "S HDCAM.mkv")] == [1, 3, 2, 4, 2, 0]
+hd = [mk_("T S03E20 720p HDTV x264.mkv", 870), mk_("T S03E20 720p WEB-DL x264.mkv", 972)]
+assert best(hd, space).endswith("WEB-DL x264.mkv"), "same resolution: the better source wins even though it is larger"
+assert best(hd, {**space, "source": False}).endswith("HDTV x264.mkv"), "source ignored: the smaller file wins"
 cfg = app.clean_settings({"dupGood": [1080, "720", 99, "x"], "dupHevc": False, "dupSize": "larger"})
 assert cfg["dupGood"] == [1080, 720] and cfg["dupHevc"] is False and cfg["dupSize"] == "larger", cfg
 assert app.clean_settings({})["dupGood"] == [720, 1080] or app.clean_settings({})["dupGood"] == [1080, 720]

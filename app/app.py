@@ -55,12 +55,27 @@ def quality_of(name):
     return res, bool(re.search(r"x265|hevc|h\.?265", name, re.I))
 
 
+def source_of(name):
+    """Where the video came from: 4 BluRay, 3 WEB-DL, 2 WEBRip or unknown, 1 TV capture or DVD, 0 camera."""
+    n = name.lower().replace(".", " ").replace("_", " ").replace("-", " ")
+    if re.search(r"\b(cam|camrip|hdcam|telesync|ts|hdts|telecine)\b", n):
+        return 0
+    if re.search(r"\b(bluray|blu ray|bdrip|brrip|bdremux|remux)\b", n):
+        return 4
+    if re.search(r"\b(web dl|webdl|amzn|nf|dsnp|atvp|hmax|max|pcok|stan|itunes)\b", n):
+        return 3
+    if re.search(r"\b(hdtv|pdtv|dvbrip|sdtv|tvrip|dvdrip|hdrip|dvd)\b", n):
+        return 1
+    return 2
+
+
 def keep_score(item, rank):
     """Higher = better copy to keep. rank = {"good": [resolutions equally good], "hevc": bool, "size": "smaller"|"larger"}.
-    A good resolution beats any other; then higher resolution; then HEVC (if wanted); then file size."""
+    A good resolution beats any other; then higher resolution; then HEVC (if wanted); then a better source if wanted (BluRay, WEB-DL over HDTV); then file size."""
     res, hevc = quality_of(os.path.basename(item["path"]))
     tier = 10000 if res in rank["good"] else (res if res else 600)  # unknown resolution sits between 720p and 480p
-    return (tier, hevc if rank["hevc"] else 0, -item["size"] if rank["size"] == "smaller" else item["size"])
+    source = source_of(os.path.basename(item["path"])) if rank.get("source") else 0
+    return (tier, hevc if rank["hevc"] else 0, source, -item["size"] if rank["size"] == "smaller" else item["size"])
 
 
 def film_key(filename):
@@ -95,6 +110,7 @@ DEFAULTS = {
     "purgeDays": 0,                   # delete from junk after N days; 0 = never
     "limit": 2000,                    # a scheduled run stops if it would move more than this
     "dupGood": [720, 1080],           # which duplicate to suggest keeping: these resolutions are equally good
+    "dupSource": True,                # ... then the better source: BluRay and WEB-DL over an HDTV capture (after the encoding)
     "dupHevc": True,                  # ... then prefer the HEVC (x265) encoding
     "dupSize": "smaller",             # ... then keep the smaller or the larger file
 }
@@ -146,6 +162,8 @@ def clean_settings(raw):
             pass
     if isinstance(raw.get("dupGood"), list):
         s["dupGood"] = sorted({int(r) for r in raw["dupGood"] if str(r).isdigit() and int(r) in (2160, 1080, 720, 480, 360)}, reverse=True)
+    if "dupSource" in raw:
+        s["dupSource"] = bool(raw["dupSource"])
     if "dupHevc" in raw:
         s["dupHevc"] = bool(raw["dupHevc"])
     if raw.get("dupSize") in ("smaller", "larger"):
@@ -274,7 +292,7 @@ def scan(library):
     for code, group_items in pairs:
         if len(group_items) > 1:
             name = min((v["group"] for v in group_items), key=len)  # copies in differently named folders still show as ONE title
-            rank = {"good": prefs["dupGood"], "hevc": prefs["dupHevc"], "size": prefs["dupSize"]}
+            rank = {"good": prefs["dupGood"], "source": prefs["dupSource"], "hevc": prefs["dupHevc"], "size": prefs["dupSize"]}
             best = max(group_items, key=lambda v: keep_score(v, rank))
             found += [dict(v, cat="dup", group=name, dupkey=code, best=v is best) for v in group_items]
     for group_items in parts.values():
