@@ -263,6 +263,8 @@ p.append(h('h3',{textContent:'Plex'}));
  if(!plexSet)p.append(h('p',{className:'sub',textContent:'Not connected. Set PLEX_URL and PLEX_TOKEN in the stack to let the cleaner tell Plex to rescan after changes.'}));
  else{const pa=h('input',{type:'checkbox',checked:s.plexAuto,ariaLabel:'Tell Plex'}); pa.onchange=()=>s.plexAuto=pa.checked;
   p.append(h('label',{className:'opt'},pa,h('div',{},h('b',{textContent:'Tell Plex to rescan after every change'}),h('small',{textContent:'After a join, a move into folders, or cleaning videos.'}))),
+   (()=>{const pt=h('input',{type:'checkbox',checked:s.plexTrash,ariaLabel:'Empty Plex trash'}); pt.onchange=()=>s.plexTrash=pt.checked;
+    return h('label',{className:'opt'},pt,h('div',{},h('b',{textContent:'Also empty Plex\'s trash after the rescan'}),h('small',{textContent:'Joined parts and cleaned copies stop showing as Unavailable. Only entries whose file is gone are removed; anything with a file on disk stays, with its watched marks.'})))})(),
    h('div',{className:'inline'},h('button',{className:'btn',textContent:'Update Plex now',onclick:async()=>{const r=await (await fetch('api/plex-scan',{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:'{}'})).json(); toast(r.errors.length?r.errors[0]:'Plex is rescanning '+r.done+' libraries')}})))}
  p.append(h('h3',{textContent:'Kept (ignored) items: '+ignoredList.length}));
  if(!ignoredList.length)p.append(h('p',{className:'sub',textContent:'Nothing ignored. Use "Keep (ignore)" on files you want left alone, such as an alternate ending.'}));

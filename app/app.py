@@ -121,6 +121,7 @@ DEFAULTS = {
     "schedule": {"on": False, "every": "weekly", "day": 6, "time": "05:00"},
     "purgeDays": 0,                   # delete from junk after N days; 0 = never
     "limit": 2000,                    # a scheduled run stops if it would move more than this
+    "plexTrash": True,                # after the rescan, empty Plex's trash so replaced and removed files stop showing as Unavailable
     "plexAuto": True,                 # tell Plex to rescan after the cleaner changes files (when Plex is set up)
     "dupGood": [720, 1080],           # which duplicate to suggest keeping: these resolutions are equally good
     "dupSource": True,                # ... then the better source: BluRay and WEB-DL over an HDTV capture (after the encoding)
@@ -175,6 +176,8 @@ def clean_settings(raw):
             pass
     if isinstance(raw.get("dupGood"), list):
         s["dupGood"] = sorted({int(r) for r in raw["dupGood"] if str(r).isdigit() and int(r) in (2160, 1080, 720, 480, 360)}, reverse=True)
+    if "plexTrash" in raw:
+        s["plexTrash"] = bool(raw["plexTrash"])
     if "plexAuto" in raw:
         s["plexAuto"] = bool(raw["plexAuto"])
     if "dupSource" in raw:
@@ -448,7 +451,27 @@ def everything():
 
 
 # --- telling Plex (optional) ---------------------------------------------------
-def plex_scan(library=None):
+def plex_trash(keys, head):
+    """When Plex has finished rescanning, empty the trash of those libraries: the entries of files that are gone
+    (parts that were joined, copies that were cleaned) go, and nothing that still has a file on disk is touched."""
+    time.sleep(5)
+    for _ in range(120):  # up to 10 minutes of scanning
+        try:
+            acts = json.loads(fetch(PLEX_URL + "/activities", headers=head))["MediaContainer"].get("Activity", [])
+        except Exception:
+            break
+        if not any(str(a.get("type", "")).startswith("library.update") for a in acts):
+            break
+        time.sleep(5)
+    for key in keys:
+        try:
+            fetch("%s/library/sections/%s/emptyTrash" % (PLEX_URL, key), headers=head, method="PUT")
+            log.info("plex trash emptied for library %s", key)
+        except Exception as e:
+            log.warning("plex empty trash failed for library %s: %s", key, str(e)[:160])
+
+
+def plex_scan(library=None, trash=False):
     """Ask Plex to rescan its movie and/or show libraries. The token goes in a header and is never shown."""
     if not PLEX_URL or not PLEX_TOKEN:
         return {"done": 0, "errors": ["Plex is not set up (PLEX_URL and PLEX_TOKEN)"]}
@@ -456,11 +479,16 @@ def plex_scan(library=None):
     try:
         sections = json.loads(fetch(PLEX_URL + "/library/sections", headers=head))["MediaContainer"].get("Directory", [])
         wanted = {"movies": ["movie"], "tv": ["show"], None: ["movie", "show"]}[library]
-        count = 0
+        count, clear = 0, []
         for s in sections:
             if s.get("type") in wanted:
                 fetch("%s/library/sections/%s/refresh" % (PLEX_URL, s["key"]), headers=head)
                 count += 1
+                folder = os.path.join(DATA, LIBRARIES["movies" if s["type"] == "movie" else "tv"])
+                if os.path.isdir(folder) and os.listdir(folder):  # never empty the trash when the library folder looks unmounted
+                    clear.append(s["key"])
+        if trash and clear:
+            threading.Thread(target=plex_trash, args=(clear, head), daemon=True).start()
         log.info("plex rescan asked for %d libraries", count)
         return {"done": count, "errors": []}
     except Exception as e:
@@ -471,7 +499,7 @@ def plex_scan(library=None):
 def tell_plex(library):
     """After a change: rescan in the background if the user wants that."""
     if PLEX_URL and PLEX_TOKEN and settings()["plexAuto"]:
-        threading.Thread(target=plex_scan, args=(library,), daemon=True).start()
+        threading.Thread(target=plex_scan, args=(library, settings()["plexTrash"]), daemon=True).start()
 
 
 # --- joining the parts of one film (needs ffmpeg) ---------------------------
@@ -740,8 +768,8 @@ def split_undo():
 ART_LOCK = threading.Lock()
 
 
-def fetch(url, limit=5 * MB, headers={}):
-    request = urllib.request.Request(url, headers={"User-Agent": "media-cleaner/1.0", **headers})
+def fetch(url, limit=5 * MB, headers={}, method=None):
+    request = urllib.request.Request(url, headers={"User-Agent": "media-cleaner/1.0", **headers}, method=method)
     with urllib.request.urlopen(request, timeout=10) as response:
         return response.read(limit)
 
@@ -963,7 +991,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/split":
             return self.reply(200, json.dumps(split_apply("movies", body.get("ids", []))))
         if self.path == "/api/plex-scan":
-            return self.reply(200, json.dumps(plex_scan(None)))
+            return self.reply(200, json.dumps(plex_scan(None, settings()["plexTrash"])))
         if self.path == "/api/split-undo":
             return self.reply(200, json.dumps(split_undo()))
         if self.path == "/api/run":

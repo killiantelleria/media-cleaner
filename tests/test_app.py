@@ -1,5 +1,5 @@
 """Run: python tests/test_app.py  (works on a throwaway folder, no internet)."""
-import base64, json, os, sys, tempfile, threading, urllib.error, urllib.request
+import base64, json, os, sys, tempfile, threading, time, urllib.error, urllib.request
 d = tempfile.mkdtemp()
 os.environ.update(DATA_DIR=d, CONFIG_DIR=os.path.join(d, "cfg"), CLEANER_PASSWORD="pw", POSTERS_ONLINE="0")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app")); sys.dont_write_bytecode = True
@@ -167,6 +167,9 @@ import http.server as _hs
 seen = []
 class FakePlex(_hs.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+    def do_PUT(self):
+        seen.append((self.path, self.headers.get("X-Plex-Token")))
+        self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers()
     def do_GET(self):
         seen.append((self.path, self.headers.get("X-Plex-Token")))
         body = b'{"MediaContainer": {"Directory": [{"key": "1", "type": "movie"}, {"key": "2", "type": "show"}, {"key": "3", "type": "photo"}]}}'
@@ -175,6 +178,14 @@ fp = _hs.ThreadingHTTPServer(("127.0.0.1", 0), FakePlex); threading.Thread(targe
 app.PLEX_URL, app.PLEX_TOKEN = "http://127.0.0.1:%d" % fp.server_port, "secret"
 assert app.plex_scan("movies") == {"done": 1, "errors": []} and ("/library/sections/1/refresh", "secret") in seen and not any("/2/" in p for p, _ in seen)
 assert app.plex_scan(None)["done"] == 2 and all("secret" not in p for p, _ in seen), "token only in the header"
+os.makedirs(os.path.join(app.DATA, app.LIBRARIES["movies"]), exist_ok=True)
+open(os.path.join(app.DATA, app.LIBRARIES["movies"], "keep.txt"), "w").close()  # a library folder with something in it
+before = len(seen); assert app.plex_scan("movies", True)["done"] == 1
+for _ in range(60):
+    if ("/library/sections/1/emptyTrash", "secret") in seen: break
+    time.sleep(0.5)
+assert ("/library/sections/1/emptyTrash", "secret") in seen, "trash emptied after the rescan"
+assert app.settings()["plexTrash"] is True
 app.PLEX_URL = "http://127.0.0.1:1"; assert app.plex_scan("tv")["errors"]
 app.PLEX_URL = app.PLEX_TOKEN = ""; assert app.plex_scan()["errors"] and app.settings()["plexAuto"] is True
 fp.shutdown()
