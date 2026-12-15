@@ -5,7 +5,7 @@ Nothing is removed by a scan. "Move to junk" only renames files into JUNK (same 
 instant, restorable). Only "Delete for good" erases, and only inside JUNK.
 Standard library only.
 """
-import base64, datetime, gzip, hashlib, hmac, json, os, re, shutil, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, datetime, gzip, logging, logging.handlers, traceback, hashlib, hmac, json, os, re, shutil, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DATA = os.path.realpath(os.environ.get("DATA_DIR", "/data"))
@@ -236,10 +236,45 @@ def scheduler():
                 seen, due = plan, next_run(plan, datetime.datetime.now())
             if plan["on"] and datetime.datetime.now() >= due:
                 due = next_run(plan, datetime.datetime.now())
-                print(json.dumps(run_auto("schedule")), flush=True)
+                log.info("scheduled run: %s", json.dumps(run_auto("schedule")))
         except Exception as e:  # keep the scheduler alive whatever happens
-            print("scheduler:", e, flush=True)
+            log.exception("scheduler problem")
         time.sleep(30)
+
+
+# --- logs: one file per day in CONFIG/logs, kept for 14 days -------------------
+log = logging.getLogger("cleaner")
+LOG_DIR = os.path.join(CONFIG, "logs")
+LOG_DAYS = 14
+
+
+def setup_logging():
+    os.makedirs(LOG_DIR, exist_ok=True)
+    fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", "%Y-%m-%d %H:%M:%S")
+    for handler in (logging.handlers.TimedRotatingFileHandler(os.path.join(LOG_DIR, "cleaner.log"), when="midnight", backupCount=LOG_DAYS, encoding="utf-8"),
+                    logging.StreamHandler()):
+        handler.setFormatter(fmt)
+        log.addHandler(handler)
+    log.setLevel(logging.INFO)
+
+
+def read_log(lines=200):
+    """The last N lines: today's log, then older days (cleaner.log.YYYY-MM-DD) when today is short."""
+    try:
+        names = os.listdir(LOG_DIR)
+    except OSError:
+        return ""
+    ordered = sorted(n for n in names if n.startswith("cleaner.log.")) + (["cleaner.log"] if "cleaner.log" in names else [])  # oldest first
+    out = []
+    for name in reversed(ordered):
+        try:
+            with open(os.path.join(LOG_DIR, name), encoding="utf-8", errors="replace") as f:
+                out = f.read().splitlines() + out
+        except OSError:
+            continue
+        if len(out) >= lines:
+            break
+    return "\n".join(out[-lines:])
 
 
 def scan(library):
@@ -350,6 +385,7 @@ def quarantine(library, paths):
             write_json("junked.json", stamps)
         except OSError as e:
             errors.append("files moved, but the config folder is not writable: %s" % e)
+    log.info("clean %s: %d moved to junk, %d problems %s", library, moved, len(errors), errors[:3])
     return {"done": moved, "errors": errors[:20]}
 
 
@@ -394,17 +430,21 @@ def ignore(library, paths, undo=False):
                 i = listed[p]
                 book[p] = {"lib": library, "group": i["group"], "name": i["name"], "cat": i["cat"], "when": datetime.date.today().isoformat()}
         write_json("ignored.json", book)
+    log.info("%s: %d files", "stop ignoring" if undo else "ignore", len(gone))
     return {"done": len(gone), "errors": [] if len(gone) == len(paths) else ["%d not found" % (len(paths) - len(gone))]}
 
 
 def everything():
     disk = shutil.disk_usage(DATA)
-    return {"tv": scan("tv"), "movies": scan("movies"), "junk": junk_list(),
+    began = time.time()
+    data = {"tv": scan("tv"), "movies": scan("movies"), "junk": junk_list(),
             "disk": {"used": disk.used, "total": disk.total}, "readOnly": READ_ONLY,
             "settings": settings(), "runs": read_json("runs.json", [])[:5],
             "plex": {"set": bool(PLEX_URL and PLEX_TOKEN)},
             "ignored": [dict(v, path=k) for k, v in sorted(read_json("ignored.json", {}).items())],
             "next": next_run(settings()["schedule"], datetime.datetime.now()).strftime("%a %d %b, %H:%M") if settings()["schedule"]["on"] else ""}
+    log.info("scan: tv %d, movies %d, junk %d files in %.1f s", len(data["tv"]), len(data["movies"]), len(data["junk"]), time.time() - began)
+    return data
 
 
 # --- telling Plex (optional) ---------------------------------------------------
@@ -421,8 +461,10 @@ def plex_scan(library=None):
             if s.get("type") in wanted:
                 fetch("%s/library/sections/%s/refresh" % (PLEX_URL, s["key"]), headers=head)
                 count += 1
+        log.info("plex rescan asked for %d libraries", count)
         return {"done": count, "errors": []}
     except Exception as e:
+        log.warning("plex rescan failed: %s", str(e)[:200])
         return {"done": 0, "errors": ["Plex did not answer: %s" % str(e)[:120]]}
 
 
@@ -448,25 +490,53 @@ def stream_layout(path):
     return sorted(line.strip() for line in out.splitlines() if line.strip())
 
 
-def decodes(path, extra, seconds=10):
-    """Decode a short stretch and say whether ffmpeg complained."""
-    run = subprocess.run(["ffmpeg", "-v", "error"] + extra + ["-i", path, "-t", str(seconds), "-f", "null", "-"],
+def packet_counts(path):
+    """Number of packets in each stream, in stream order (reads the whole file, but does not decode it)."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-show_entries", "stream=codec_type,nb_read_packets", "-of", "csv=p=0", path],
+                         capture_output=True, text=True, timeout=1800).stdout
+    return [int(line.split(",")[1]) for line in out.splitlines() if line.count(",") == 1 and line.split(",")[1].isdigit()]
+
+
+def stream_seconds(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,duration", "-of", "csv=p=0", path],
+                         capture_output=True, text=True, timeout=120).stdout
+    found = {}
+    for line in out.splitlines():
+        kind, _, value = line.partition(",")
+        try:
+            found.setdefault(kind, float(value))
+        except ValueError:
+            pass
+    return found
+
+
+def video_decodes(path, extra, seconds=10):
+    """Decode a short stretch of the PICTURE only. (Old MP3 audio in AVI files reports harmless warnings even in the untouched parts.)"""
+    run = subprocess.run(["ffmpeg", "-v", "error", "-an"] + extra + ["-i", path, "-t", str(seconds), "-f", "null", "-"],
                          capture_output=True, text=True, timeout=300)
     return run.returncode == 0 and not run.stderr.strip()
 
 
 def check_joined(out, sources, lengths):
-    """Does the new file really work? Same streams as the parts, and every seam, the start and the end decode cleanly."""
+    """Does the new file really work?
+    1. same streams as the parts, 2. not one packet lost or added in any stream, 3. picture and sound end together,
+    4. the picture decodes cleanly at the start, at every seam and at the end."""
     if stream_layout(out) != stream_layout(sources[0]):
         raise RuntimeError("the joined file has different streams from the parts (audio or video lost): parts kept")
-    if not decodes(out, []):
+    want = [sum(col) for col in zip(*[packet_counts(s) for s in sources])]
+    if packet_counts(out) != want:
+        raise RuntimeError("the joined file does not hold exactly the parts' packets (something was lost or added): parts kept")
+    ends = stream_seconds(out)
+    if "video" in ends and "audio" in ends and abs(ends["video"] - ends["audio"]) > 2:
+        raise RuntimeError("picture and sound end %.1f s apart: parts kept" % abs(ends["video"] - ends["audio"]))
+    if not video_decodes(out, []):
         raise RuntimeError("the start of the joined file does not play: parts kept")
     at = 0.0
     for i, length in enumerate(lengths[:-1], 1):
         at += length
-        if not decodes(out, ["-ss", "%.2f" % max(0, at - 5)]):
+        if not video_decodes(out, ["-ss", "%.2f" % max(0, at - 5)]):
             raise RuntimeError("the join between part %d and %d does not play: parts kept" % (i, i + 1))
-    if not decodes(out, ["-sseof", "-12"]):
+    if not video_decodes(out, ["-sseof", "-12"]):
         raise RuntimeError("the end of the joined file does not play: parts kept")
 
 
@@ -485,7 +555,9 @@ def join_job(job, library, paths):
         title, year = titles.pop()
         year = year or (part_key(os.path.basename(items[0]["path"])) or ("", ""))[1]  # the year is often only in the file name
         folder = inside(DATA, folders.pop())
-        out = os.path.join(folder, "%s%s.mkv" % (title, " (%s)" % year if year else ""))
+        ext = os.path.splitext(items[0]["path"])[1].lower()
+        ext, fmt = (ext, {".avi": "avi", ".mp4": "mp4", ".m4v": "mp4", ".mkv": "matroska"}[ext]) if ext in (".avi", ".mp4", ".m4v", ".mkv") else (".mkv", "matroska")
+        out = os.path.join(folder, "%s%s%s" % (title, " (%s)" % year if year else "", ext))  # same container as the parts: old DivX video is refused by MKV
         if os.path.exists(out):
             raise ValueError("%s already exists" % os.path.basename(out))
         sources = [inside(DATA, i["path"]) for i in items]
@@ -500,7 +572,7 @@ def join_job(job, library, paths):
         tmp = out + ".part"
         job["msg"] = "joining %d parts" % len(sources)
         proc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", listfile, "-map", "0", "-c", "copy",
-                                 "-f", "matroska", "-progress", "pipe:1", tmp], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                 "-f", fmt, "-progress", "pipe:1", tmp], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         for line in proc.stdout:
             if line.startswith("out_time_us=") and line.strip().split("=")[1].lstrip("-").isdigit() and total:
                 job["progress"] = min(99, int(100 * int(line.strip().split("=")[1]) / 1e6 / total))
@@ -515,12 +587,14 @@ def join_job(job, library, paths):
         with LOCK:
             moved = quarantine(library, [i["path"] for i in items])
         tell_plex(library)
-        job.update(status="done", progress=100, msg="joined into %s and checked (same streams, %d joins and both ends play); %d parts moved to Junk" % (os.path.basename(out), len(sources) - 1, moved["done"]))
+        log.info("join done: %s", os.path.basename(out))
+        job.update(status="done", progress=100, msg="joined into %s and checked (nothing lost, picture and sound in sync, %d joins play); %d parts moved to Junk" % (os.path.basename(out), len(sources) - 1, moved["done"]))
     except Exception as e:  # leave the parts exactly as they were
         for leftover in (locals().get("tmp"), locals().get("listfile")):
             if leftover and os.path.exists(leftover):
                 os.remove(leftover)
-        job.update(status="failed", msg=str(e)[:300])
+        log.error("join failed (%s): %s", ", ".join(os.path.basename(x) for x in paths)[:200], str(e)[-600:])
+        job.update(status="failed", msg=str(e)[-300:])
 
 
 def start_join(library, paths):
@@ -635,6 +709,7 @@ def split_apply(library, ids):
         if journal:
             write_json("splits.json", {"when": datetime.datetime.now().strftime("%d %b %Y %H:%M"), "moves": journal})
             tell_plex(library)
+    log.info("organise: %d films moved into their own folders, %d problems %s", done, len(errors), errors[:3])
     return {"done": done, "errors": errors[:20]}
 
 
@@ -657,6 +732,7 @@ def split_undo():
                 errors.append(str(e))
         if not errors:
             os.remove(os.path.join(CONFIG, "splits.json"))
+    log.info("organise undo: %d files put back, %d problems %s", done, len(errors), errors[:3])
     return {"done": done, "errors": errors[:20]}
 
 
@@ -751,6 +827,7 @@ def restore(paths):
             prune(os.path.dirname(source), os.path.realpath(JUNK))
         except (OSError, ValueError) as e:
             errors.append("%s: %s" % (rel, e))
+    log.info("restore: %d restored, %d problems %s", done, len(errors), errors[:3])
     return {"done": done, "errors": errors[:20]}
 
 
@@ -769,11 +846,25 @@ def delete_junk(older_than_days=0):
             prune(os.path.dirname(path), os.path.realpath(JUNK))
         except (OSError, ValueError):
             pass
+    log.info("delete for good: %d files%s", done, " older than %d days" % older_than_days if older_than_days else "")
     return {"done": done, "errors": []}
+
+
+CLIENT_ERRORS = [0, 0]
 
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # keep the connection open: every reply states its length
+
+    def log_request(self, code="-", size="-"):  # successful requests are not logged; problems are
+        if not str(code).startswith("2"):
+            log.warning("http %s %s from %s", code, self.requestline[:120], self.client_address[0])
+
+    def log_error(self, fmt, *args):
+        log.warning("http problem: %s from %s", (fmt % args)[:160], self.client_address[0])
+
+    def log_message(self, fmt, *args):
+        pass
 
     def reply(self, code, body, kind="application/json"):
         data = body if isinstance(body, bytes) else body.encode("utf-8", "replace")
@@ -811,6 +902,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, f.read(), "text/html")
         if url.path == "/api/split":
             return self.reply(200, json.dumps({"items": split_plan("movies"), "undo": read_json("splits.json", None) and {"when": read_json("splits.json", {})["when"], "count": len(read_json("splits.json", {})["moves"])}}))
+        if url.path == "/api/log":
+            n = int(dict(urllib.parse.parse_qsl(url.query)).get("lines", "200") or 200)
+            return self.reply(200, read_log(max(10, min(n, 5000))), "text/plain")
         if url.path == "/api/jobs":
             return self.reply(200, json.dumps(list(JOBS.values())[-5:]))
         if url.path == "/api/all":
@@ -840,16 +934,28 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.headers.get("X-Cleaner") != "1":  # another website cannot send this header
             return self.reply(403, "refused", "text/plain")
+        if self.path == "/api/clienterror":  # the page reports what went wrong on the user's screen (20 a minute at most)
+            if time.time() - CLIENT_ERRORS[0] > 60:
+                CLIENT_ERRORS[0], CLIENT_ERRORS[1] = time.time(), 0
+            if CLIENT_ERRORS[1] < 20:
+                CLIENT_ERRORS[1] += 1
+                try:
+                    log.error("page error: %s", json.dumps(json.loads(raw or b"{}"))[:600])
+                except ValueError:
+                    log.error("page error (unreadable)")
+            return self.reply(200, "{}")
         if READ_ONLY and self.path not in ("/api/ignore", "/api/unignore"):  # ignoring is a setting, not a file change
             return self.reply(200, json.dumps({"done": 0, "errors": ["preview mode: nothing was changed"]}))
         try:
             self.act(json.loads(raw or b"{}"))
         except Exception as e:  # always answer, so the page can show what went wrong
+            log.exception("error handling %s", self.path)
             self.reply(200, json.dumps({"done": 0, "errors": [str(e)]}))
 
     def act(self, body):
         if self.path == "/api/settings":
             write_json("settings.json", clean_settings(body))
+            log.info("settings saved")
             return self.reply(200, json.dumps({"done": 1, "errors": []}))
         if self.path in ("/api/ignore", "/api/unignore"):
             return self.reply(200, json.dumps(ignore(body.get("lib", ""), body.get("paths", []), self.path == "/api/unignore")))
@@ -883,6 +989,7 @@ if __name__ == "__main__":
     if not PASSWORD:
         raise SystemExit("Set CLEANER_PASSWORD in the stack's .env file.")
     os.umask(0o002)
+    setup_logging()
     threading.Thread(target=scheduler, daemon=True).start()
-    print("Media cleaner on port", PORT, "data:", DATA, flush=True)
+    log.info("start: port %s, data %s, read-only %s, plex %s, schedule %s", PORT, DATA, READ_ONLY, bool(PLEX_URL and PLEX_TOKEN), settings()["schedule"]["on"])
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

@@ -93,10 +93,10 @@ if _sh.which("ffmpeg") and _sh.which("ffprobe"):
     assert len(ps) == 2, ps
     job = {"id": "j1", "status": "running", "progress": 0, "msg": ""}; app.join_job(job, "movies", ps)
     assert job["status"] == "done", job
-    assert os.path.exists(os.path.join(d, "media/movies/Short Film/Short Film (2000).mkv"))
+    assert os.path.exists(os.path.join(d, "media/movies/Short Film/Short Film (2000).avi"))
     assert sum(1 for j in app.junk_list() if "Short Film" in j["path"]) == 2
-    assert "checked" in job["msg"] and "1 joins" in job["msg"], job
-    jl = app.probe_seconds(os.path.join(d, "media/movies/Short Film/Short Film (2000).mkv")); assert abs(jl - 6) < 1, jl
+    assert "checked" in job["msg"] and "1 joins" in job["msg"] and job["msg"].startswith("joined into Short Film (2000).avi"), job
+    jl = app.probe_seconds(os.path.join(d, "media/movies/Short Film/Short Film (2000).avi")); assert abs(jl - 6) < 1, jl
     # a part whose audio is missing must be refused, with the parts left where they were
     for n in (1, 2):
         sub_dir = os.path.join(d, "media/movies/Silent Film"); os.makedirs(sub_dir, exist_ok=True)
@@ -178,6 +178,12 @@ assert app.plex_scan(None)["done"] == 2 and all("secret" not in p for p, _ in se
 app.PLEX_URL = "http://127.0.0.1:1"; assert app.plex_scan("tv")["errors"]
 app.PLEX_URL = app.PLEX_TOKEN = ""; assert app.plex_scan()["errors"] and app.settings()["plexAuto"] is True
 fp.shutdown()
+# logs: actions are written to a rotating file and can be read back
+app.setup_logging()
+app.log.info("clean tv: 0 moved to junk, test line")
+text = app.read_log(50)
+assert "test line" in text and "INFO" in text, text
+assert any(type(h_).__name__ == "TimedRotatingFileHandler" and h_.backupCount >= 14 for h_ in app.log.handlers)
 # ignore: one copy of a pair is kept, the pair stops being a duplicate; undo brings it back
 mk("media/tv/Show A/S09/Show A S09E01.mkv", 400*MB); mk("media/tv/Show A/S09/Show A S09E01 alternate ending.mkv", 400*MB)
 pair = [i for i in app.scan("tv") if "S09E01" in i["name"]]; assert len(pair) == 2 and all(i["cat"] == "dup" for i in pair), pair
