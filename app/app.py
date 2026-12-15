@@ -411,6 +411,34 @@ def probe_seconds(path):
     return float(out)
 
 
+def stream_layout(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "csv=p=0", path],
+                         capture_output=True, text=True, timeout=120).stdout
+    return sorted(line.strip() for line in out.splitlines() if line.strip())
+
+
+def decodes(path, extra, seconds=10):
+    """Decode a short stretch and say whether ffmpeg complained."""
+    run = subprocess.run(["ffmpeg", "-v", "error"] + extra + ["-i", path, "-t", str(seconds), "-f", "null", "-"],
+                         capture_output=True, text=True, timeout=300)
+    return run.returncode == 0 and not run.stderr.strip()
+
+
+def check_joined(out, sources, lengths):
+    """Does the new file really work? Same streams as the parts, and every seam, the start and the end decode cleanly."""
+    if stream_layout(out) != stream_layout(sources[0]):
+        raise RuntimeError("the joined file has different streams from the parts (audio or video lost): parts kept")
+    if not decodes(out, []):
+        raise RuntimeError("the start of the joined file does not play: parts kept")
+    at = 0.0
+    for i, length in enumerate(lengths[:-1], 1):
+        at += length
+        if not decodes(out, ["-ss", "%.2f" % max(0, at - 5)]):
+            raise RuntimeError("the join between part %d and %d does not play: parts kept" % (i, i + 1))
+    if not decodes(out, ["-sseof", "-12"]):
+        raise RuntimeError("the end of the joined file does not play: parts kept")
+
+
 def join_job(job, library, paths):
     try:
         listed = {i["path"]: i for i in scan(library) if i["cat"] == "parts"}
@@ -430,7 +458,11 @@ def join_job(job, library, paths):
         if os.path.exists(out):
             raise ValueError("%s already exists" % os.path.basename(out))
         sources = [inside(DATA, i["path"]) for i in items]
-        total = sum(probe_seconds(s) for s in sources)
+        layouts = [stream_layout(s) for s in sources]
+        if any(l != layouts[0] for l in layouts):
+            raise RuntimeError("the parts do not have the same streams (one has different or missing audio or video): nothing was changed")
+        lengths = [probe_seconds(s) for s in sources]
+        total = sum(lengths)
         listfile = os.path.join(CONFIG, "join-%s.txt" % job["id"])
         with open(listfile, "w", encoding="utf-8") as f:
             f.write("".join("file '%s'\n" % s.replace("'", "'\\''") for s in sources))
@@ -446,10 +478,12 @@ def join_job(job, library, paths):
         os.remove(listfile)
         if abs(probe_seconds(tmp) - total) > 3:
             raise RuntimeError("the joined file is %.0f s, the parts add up to %.0f s: parts kept" % (probe_seconds(tmp), total))
+        job["msg"] = "checking that the new file plays"
+        check_joined(tmp, sources, lengths)
         os.rename(tmp, out)
         with LOCK:
             moved = quarantine(library, [i["path"] for i in items])
-        job.update(status="done", progress=100, msg="joined into %s; %d parts moved to Junk" % (os.path.basename(out), moved["done"]))
+        job.update(status="done", progress=100, msg="joined into %s and checked (same streams, %d joins and both ends play); %d parts moved to Junk" % (os.path.basename(out), len(sources) - 1, moved["done"]))
     except Exception as e:  # leave the parts exactly as they were
         for leftover in (locals().get("tmp"), locals().get("listfile")):
             if leftover and os.path.exists(leftover):

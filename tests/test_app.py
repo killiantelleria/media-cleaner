@@ -95,7 +95,20 @@ if _sh.which("ffmpeg") and _sh.which("ffprobe"):
     assert job["status"] == "done", job
     assert os.path.exists(os.path.join(d, "media/movies/Short Film/Short Film (2000).mkv"))
     assert sum(1 for j in app.junk_list() if "Short Film" in j["path"]) == 2
+    assert "checked" in job["msg"] and "1 joins" in job["msg"], job
     jl = app.probe_seconds(os.path.join(d, "media/movies/Short Film/Short Film (2000).mkv")); assert abs(jl - 6) < 1, jl
+    # a part whose audio is missing must be refused, with the parts left where they were
+    for n in (1, 2):
+        sub_dir = os.path.join(d, "media/movies/Silent Film"); os.makedirs(sub_dir, exist_ok=True)
+        args = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=3:size=320x240:rate=15"]
+        if n == 1: args += ["-f", "lavfi", "-i", "sine=duration=3"]
+        args += ["-c:v", "mpeg4", "-q:v", "2"] + (["-shortest"] if n == 1 else []) + [os.path.join(sub_dir, "Silent Film (2001) [CD%d].avi" % n)]
+        subprocess.run(args, check=True)
+    ps2 = [i["path"] for i in app.scan("movies") if i["cat"] == "parts" and "Silent" in i["path"]]
+    job2 = {"id": "j2", "status": "running", "progress": 0, "msg": ""}; app.join_job(job2, "movies", ps2)
+    assert job2["status"] == "failed" and os.path.exists(os.path.join(d, ps2[0])) and os.path.exists(os.path.join(d, ps2[1])), job2
+    assert not [f for f in os.listdir(os.path.join(d, "media/movies/Silent Film")) if f.endswith((".mkv", ".part"))], "no half-made file left behind"
+    shutil.rmtree(os.path.join(d, "media/movies/Silent Film"))
     app.MB = keep_mb
     shutil.rmtree(os.path.join(d, "media/movies/Short Film")); shutil.rmtree(os.path.join(d, "_junk/media/movies/Short Film"))
     print("join tested end to end")
