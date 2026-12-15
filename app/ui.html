@@ -156,7 +156,7 @@ function dupRows(sect,items){
   sect.append(h('div',{className:'hint'},h('button',{className:'btn',textContent:'Suggest what to remove, for every pair',onclick:()=>{items.filter(f=>!f.best).forEach(f=>picked.add(f.id)); render()}}),h('small',{textContent:'  keeps the copy that '+how+'. Change this in Settings.'})));
   [...byKey].sort((a,b)=>a[0].localeCompare(b[0],undefined,{numeric:true})).forEach(([key,l])=>{
     l.sort((a,b)=>(b.best-a.best)||(b.size-a.size));
-    sect.append(h('div',{className:'hint'},h('b',{textContent:key+' - '+l.length+' copies  '}),h('button',{className:'btn',textContent:'suggest',onclick:()=>{l.filter(f=>!f.best).forEach(f=>picked.add(f.id)); render()}})));
+    sect.append(h('div',{className:'hint'},h('b',{textContent:key+' - '+l.length+' copies  '}),h('button',{className:'btn',textContent:'suggest',onclick:()=>{l.filter(f=>!f.best).forEach(f=>picked.add(f.id)); render()}}),' ',h('button',{className:'btn',textContent:'Keep all '+l.length+', never show again',title:'For alternative endings, director cuts and the like: these copies stop appearing in the lists',disabled:readOnly&&false,onclick:()=>ignoreFiles(l)})));
     l.forEach((f,i)=>{const c=check([f],'Tick '+f.name); sect.append(h('label',{className:'row'+(picked.has(f.id)?' sel':'')},c,h('span',{textContent:f.name}),h('small',{textContent:(f.best?'suggested to keep, ':'')+sz(f.size)})))})})}
 function renderDrawer(){
  const d=$('drawer'); const list=shown().filter(f=>f.group===openGroup);
@@ -168,7 +168,7 @@ function renderDrawer(){
  Object.entries(CATS).forEach(([k,[label,ok]])=>{const items=list.filter(f=>f.cat===k); if(!items.length)return;
   const sect=h('section',{className:'sect'},h('h3',{},check(items,'Tick all '+label),label,h('small',{textContent:items.length+', '+sz(total(items))})));
   if(k==='dup')dupRows(sect,items); else items.sort((a,b)=>b.size-a.size).forEach((f,i)=>{const c=check([f],'Tick '+f.name); const row=h('label',{className:'row'+(picked.has(f.id)?' sel':'')},c,h('span',{textContent:f.name}),h('small',{textContent:(k==='dup'&&i===0?'largest, ':'')+sz(f.size)})); sect.append(row)});
-  if(k==='dup')sect.append(h('p',{className:'hint',textContent:'Tick the copy you want to remove. Keep at least one.'}));
+  if(k==='dup')sect.append(h('p',{className:'hint',textContent:'Tick the copy you want to remove, or use "Keep all, never show again" when each copy is wanted (alternative ending, director cut). You can undo it from the message that appears.'}));
   if(k==='parts'){const jb=h('button',{className:'btn primary',textContent:'Join these '+items.length+' parts into one file',disabled:readOnly,onclick:()=>joinParts(items)}); sect.append(h('div',{className:'hint'},jb),h('p',{className:'hint',textContent:'Joins without re-encoding, checks the length, then moves the parts to Junk. Takes a few minutes for a big film.'}))}
   else if(!ok&&k!=='dup')sect.append(h('p',{className:'hint',textContent:'Not ticked for you: you may want to keep these.'}));
   body.append(sect)});
