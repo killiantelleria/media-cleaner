@@ -470,6 +470,129 @@ def start_join(library, paths):
     return {"done": 0, "errors": [], "job": job["id"]}
 
 
+# --- organise: give every film its own folder (for Radarr and Plex) --------
+BAD_FOLDER_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def pretty_title(stem):
+    """'01 X-Men - Action 2000 Eng Subs [H264].mp4' -> ('X-Men - Action', '2000'). Radarr renames with the official title later."""
+    s = PART.sub(" ", stem)
+    years = list(re.finditer(r"(?<!\d)((?:19|20)\d{2})(?!\d)", s))
+    head = s[:years[-1].start()] if years else TAIL.sub("", s)
+    head = re.sub(r"\btt\d{6,9}\b", " ", head)
+    head = re.sub(r"\[[^\]]*\]|\(", " ", head)
+    head = head.replace(".", " ").replace("_", " ")
+    head = re.sub(r"^\s*\d{1,3}[ .\-)]+(?=\D)", "", head)
+    head = re.sub(r"\s*-\s*(reboot\s+)?(family\s+)?(action|comedy|drama|thriller|adventure|horror|sci-?fi|fantasy|animation|romance)\s*$", "", head, flags=re.I)  # genre left behind by some collections
+    title = re.sub(r"\s+", " ", head).strip(" -_.")
+    return title, (years[-1].group(1) if years else "")
+
+
+def folder_name(stem):
+    title, year = pretty_title(stem)
+    if not title:
+        return None
+    return BAD_FOLDER_CHARS.sub(" ", "%s (%s)" % (title, year) if year else title).strip()
+
+
+def split_plan(library="movies"):
+    """Films that share a folder with other films (collections), or sit loose in the library folder, and where each would go."""
+    root = os.path.join(DATA, LIBRARIES[library])
+    ignored = read_json("ignored.json", {})
+    plan = []
+    for folder, _, files in os.walk(root):
+        videos = []
+        for name in files:
+            path = os.path.join(folder, name)
+            stem, ext = os.path.splitext(name)
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                continue
+            if ext.lower() in VIDEO and size >= 50 * MB and not SAMPLE.search(stem) and not os.path.islink(path) \
+                    and os.path.relpath(path, DATA).replace(os.sep, "/") not in ignored:
+                videos.append((name, stem, size))
+        films = {}
+        for name, stem, size in videos:  # parts of one film stay together
+            key = film_key(name) or part_key(name) or ("", stem.lower())
+            films.setdefault(key, []).append((name, stem, size))
+        loose = folder == root
+        if not loose and len(films) < 2:
+            continue
+        label = "(loose in the library folder)" if loose else os.path.basename(folder)
+        for key, parts in films.items():
+            parts.sort(key=lambda x: (part_number(x[0]), x[0]))
+            fname = folder_name(parts[0][1])
+            if not fname:
+                continue
+            dest_dir = os.path.join(root, fname)
+            moves, blocked = [], None
+            for name, stem, size in parts:
+                pairs = [(name, name)]
+                for other in files:  # subtitles and pictures that belong to this file
+                    o_stem, o_ext = os.path.splitext(other)
+                    if other != name and o_ext.lower() in SUBS | IMAGES | {".nfo"} and other.lower().startswith(stem.lower()):
+                        pairs.append((other, other))
+                for src_name, dst_name in pairs:
+                    src, dst = os.path.join(folder, src_name), os.path.join(dest_dir, dst_name)
+                    if os.path.exists(dst):
+                        blocked = "%s already exists there" % dst_name
+                    moves.append({"from": os.path.relpath(src, DATA).replace(os.sep, "/"), "to": os.path.relpath(dst, DATA).replace(os.sep, "/")})
+            plan.append({"id": moves[0]["from"], "collection": label, "film": fname, "size": sum(s for _, _, s in parts),
+                         "files": moves, "blocked": blocked})
+    plan.sort(key=lambda i: (i["collection"].lower(), i["film"].lower()))
+    return plan
+
+
+def split_apply(library, ids):
+    """Move the chosen films into their own folders. Never overwrites. Writes a journal so the last batch can be undone."""
+    with LOCK:
+        wanted = {i["id"]: i for i in split_plan(library)}
+        done, errors, journal = 0, [], []
+        for fid in ids:
+            item = wanted.get(fid)
+            if not item or item["blocked"]:
+                errors.append("%s: %s" % (fid.split("/")[-1], item["blocked"] if item else "not in the current plan"))
+                continue
+            try:
+                for m in item["files"]:
+                    src, dst = inside(DATA, m["from"]), inside(DATA, m["to"])
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    if os.path.exists(dst):
+                        raise OSError("%s already exists" % os.path.basename(dst))
+                    os.rename(src, dst)
+                    journal.append(m)
+                done += 1
+                prune(os.path.dirname(inside(DATA, item["files"][0]["from"])), os.path.realpath(os.path.join(DATA, LIBRARIES[library])))
+            except (OSError, ValueError) as e:
+                errors.append("%s: %s" % (fid.split("/")[-1], e))
+        if journal:
+            write_json("splits.json", {"when": datetime.datetime.now().strftime("%d %b %Y %H:%M"), "moves": journal})
+    return {"done": done, "errors": errors[:20]}
+
+
+def split_undo():
+    with LOCK:
+        last = read_json("splits.json", None)
+        if not last:
+            return {"done": 0, "errors": ["nothing to undo"]}
+        done, errors = 0, []
+        for m in reversed(last["moves"]):
+            try:
+                src, dst = inside(DATA, m["to"]), inside(DATA, m["from"])
+                if os.path.exists(dst):
+                    raise OSError("%s is already there" % os.path.basename(dst))
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                os.rename(src, dst)
+                prune(os.path.dirname(src), os.path.realpath(DATA))
+                done += 1
+            except (OSError, ValueError) as e:
+                errors.append(str(e))
+        if not errors:
+            os.remove(os.path.join(CONFIG, "splits.json"))
+    return {"done": done, "errors": errors[:20]}
+
+
 # --- names and posters (TMDB if a key is set, else TVmaze for TV) -----------
 ART_LOCK = threading.Lock()
 
@@ -619,6 +742,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             with open(UI, "rb") as f:
                 return self.reply(200, f.read(), "text/html")
+        if url.path == "/api/split":
+            return self.reply(200, json.dumps({"items": split_plan("movies"), "undo": read_json("splits.json", None) and {"when": read_json("splits.json", {})["when"], "count": len(read_json("splits.json", {})["moves"])}}))
         if url.path == "/api/jobs":
             return self.reply(200, json.dumps(list(JOBS.values())[-5:]))
         if url.path == "/api/all":
@@ -661,6 +786,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps({"done": 1, "errors": []}))
         if self.path in ("/api/ignore", "/api/unignore"):
             return self.reply(200, json.dumps(ignore(body.get("lib", ""), body.get("paths", []), self.path == "/api/unignore")))
+        if self.path == "/api/split":
+            return self.reply(200, json.dumps(split_apply("movies", body.get("ids", []))))
+        if self.path == "/api/split-undo":
+            return self.reply(200, json.dumps(split_undo()))
         if self.path == "/api/run":
             entry = run_auto("run now")
             return self.reply(200, json.dumps({"done": entry["moved"], "errors": [entry["note"]] if entry["note"] else []}))

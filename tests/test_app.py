@@ -125,6 +125,30 @@ assert best(fx, space).endswith("PROPER 720p WEB-DL x264.mkv"), "the corrected r
 cfg = app.clean_settings({"dupGood": [1080, "720", 99, "x"], "dupHevc": False, "dupSize": "larger"})
 assert cfg["dupGood"] == [1080, 720] and cfg["dupHevc"] is False and cfg["dupSize"] == "larger", cfg
 assert app.clean_settings({})["dupGood"] == [720, 1080] or app.clean_settings({})["dupGood"] == [1080, 720]
+# organise: collection folders and loose files get one folder per film
+assert app.folder_name("Bad.Boys.II.2003.1080.BluRay.X264.YIFY") == "Bad Boys II (2003)"
+assert app.folder_name("01 The Mummy 1 - Action 1999 Eng Subs 1080p [H264-mp4]") == "The Mummy 1 (1999)"
+assert app.folder_name("1. 007 - tt0055928 Dr. No (1962) KartiKing DMMovies") == "007 - Dr No (1962)"
+assert app.folder_name("Braveheart [HDRip][CD1]") == "Braveheart"
+assert app.folder_name("03 Home Alone 3 - Family Comedy 1997 Eng Subs") == "Home Alone 3 (1997)" and app.folder_name("01 X-Men - Action 2000 Eng Rus") == "X-Men (2000)"
+col = "media/movies/Bad Boys Collection/"
+mk(col + "Bad.Boys.1995.1080p.mkv", 900*MB); mk(col + "Bad.Boys.1995.1080p.en.srt", 20); mk(col + "Bad.Boys.II.2003.1080p.mkv", 900*MB); mk(col + "Bad.Boys.For.Life.2020.mp4", 900*MB)
+mk(col + "poster.jpg", 20)
+mk("media/movies/Loose.Film.2010.720p.mkv", 900*MB)
+mk("media/movies/Braveheart Set/Braveheart [CD1].avi", 900*MB); mk("media/movies/Braveheart Set/Braveheart [CD2].avi", 900*MB); mk("media/movies/Braveheart Set/Alien.1979.mkv", 900*MB)
+mk("media/movies/Single (2001)/Single.2001.mkv", 900*MB)
+plan = app.split_plan("movies"); names = sorted(i["film"] for i in plan)
+assert names == ["Alien (1979)", "Bad Boys (1995)", "Bad Boys For Life (2020)", "Bad Boys II (2003)", "Braveheart", "Loose Film (2010)"], names
+bb = next(i for i in plan if i["film"] == "Bad Boys (1995)"); assert len(bb["files"]) == 2 and any(f["from"].endswith(".en.srt") for f in bb["files"]), bb
+bv = next(i for i in plan if i["film"] == "Braveheart"); assert len(bv["files"]) == 2
+r = app.split_apply("movies", [i["id"] for i in plan]); assert r["done"] == 6 and not r["errors"], r
+assert os.path.exists(os.path.join(d, "media/movies/Bad Boys (1995)/Bad.Boys.1995.1080p.mkv")) and os.path.exists(os.path.join(d, "media/movies/Bad Boys (1995)/Bad.Boys.1995.1080p.en.srt"))
+assert os.path.exists(os.path.join(d, "media/movies/Loose Film (2010)/Loose.Film.2010.720p.mkv")) and os.path.exists(os.path.join(d, "media/movies/Braveheart/Braveheart [CD2].avi"))
+assert not app.split_plan("movies"), "nothing left to organise"
+assert os.path.exists(os.path.join(d, col, "poster.jpg")), "other files stay behind"
+u = app.split_undo(); assert u["done"] == 8 and not u["errors"], u
+assert os.path.exists(os.path.join(d, col, "Bad.Boys.1995.1080p.mkv")) and os.path.exists(os.path.join(d, "media/movies/Loose.Film.2010.720p.mkv")) and len(app.split_plan("movies")) == 6
+shutil.rmtree(os.path.join(d, "media/movies/Bad Boys Collection")); shutil.rmtree(os.path.join(d, "media/movies/Braveheart Set")); shutil.rmtree(os.path.join(d, "media/movies/Single (2001)")); os.remove(os.path.join(d, "media/movies/Loose.Film.2010.720p.mkv"))
 # ignore: one copy of a pair is kept, the pair stops being a duplicate; undo brings it back
 mk("media/tv/Show A/S09/Show A S09E01.mkv", 400*MB); mk("media/tv/Show A/S09/Show A S09E01 alternate ending.mkv", 400*MB)
 pair = [i for i in app.scan("tv") if "S09E01" in i["name"]]; assert len(pair) == 2 and all(i["cat"] == "dup" for i in pair), pair

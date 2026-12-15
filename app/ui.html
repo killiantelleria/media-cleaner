@@ -97,11 +97,12 @@ function h(tag,props={},...kids){const e=Object.assign(document.createElement(ta
 function check(list,label){const c=h('input',{type:'checkbox',ariaLabel:label}); const n=list.filter(f=>picked.has(f.id)).length; c.checked=n===list.length&&n>0; c.indeterminate=n>0&&n<list.length;
  c.onclick=e=>e.stopPropagation(); c.onchange=()=>{list.forEach(f=>c.checked?picked.add(f.id):picked.delete(f.id)); render()}; return c}
 
-function go(t){tab=t;cat=null;closeDrawer();picked.clear(); if(t==='tv'||t==='movies')pickSafe(); render()}
+function go(t){if(t==='organise')splitPlan=null; tab=t;cat=null;closeDrawer();picked.clear(); if(t==='tv'||t==='movies')pickSafe(); render()}
 function renderNav(){
  $('nav').innerHTML='<div class="brand"><img src="logo.svg" width="30" height="30" alt="">Cleaner</div>';
  [['tv','TV shows'],['movies','Movies'],['junk','Junk']].forEach(([k,t])=>{const n=files.filter(f=>k==='junk'?f.junked:(!f.junked&&f.lib===k)).length;
   const b=h('button',{className:'nav'+(tab===k?' on':''),onclick:()=>go(k)}); b.innerHTML=svg(k)+t+'<small>'+n+'</small>'; $('nav').append(b)});
+ const og=h('button',{className:'nav'+(tab==='organise'?' on':''),onclick:()=>go('organise')}); og.innerHTML=svg('movies')+'Organise'; $('nav').append(og);
  const st=h('button',{className:'nav'+(tab==='settings'?' on':''),onclick:()=>go('settings')}); st.innerHTML=svg('gear')+'Settings'; $('nav').append(st);
  $('nav').insertAdjacentHTML('beforeend','<div class="disk">Disk<div class="meter"><i style="width:'+Math.round(100*disk.used/disk.total)+'%"></i></div>'+(disk.used/1e12).toFixed(1)+' of '+(disk.total/1e12).toFixed(1)+' TB used</div>');
 }
@@ -248,7 +249,32 @@ async function joinParts(items){
   if(r.errors.length){toast(r.errors[0]);return}
   const tick=async()=>{const js=await (await fetch('api/jobs')).json(); const j=js[js.length-1];
     if(j.status==='running'){toast('Joining... '+j.progress+'%'); setTimeout(tick,3000)} else {toast(j.msg); load()}}; tick()}
-function render(){renderNav(); if(tab==='settings')return renderSettings(); $('bar').style.display=''; renderHead();renderGrid();renderBar();renderDrawer()}
+let splitPlan=null, splitSel=new Set();
+async function renderOrganise(){
+  $('title').textContent='Organise movies'+(readOnly?' (preview, nothing can change)':''); $('filters').replaceChildren(); $('bar').style.display='none';
+  $('sub').textContent='Give each film its own folder (Title (Year)), the way Radarr and Plex expect. You see the plan first, and the last move can be undone.';
+  if(!splitPlan){$('content').innerHTML='<div class="empty"><b>Looking for collection folders</b>This takes a few seconds.</div>';
+    const d=await (await fetch('api/split')).json(); splitPlan=d; splitSel=new Set(d.items.filter(i=>!i.blocked).map(i=>i.id))}
+  const p=h('div',{className:'panel'}); const items=splitPlan.items;
+  if(splitPlan.undo)p.append(h('div',{className:'opt'},h('div',{},h('b',{textContent:'Last move: '+splitPlan.undo.when}),h('small',{textContent:splitPlan.undo.count+' files moved. Undo puts them all back where they were.'})),
+    h('button',{className:'btn',textContent:'Undo the last move',disabled:readOnly,onclick:async()=>{const r=await (await fetch('api/split-undo',{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:'{}'})).json(); splitPlan=null; await load(); toast(r.errors.length?r.errors[0]:r.done+' files put back'); go('organise')}})));
+  if(!items.length){p.append(h('div',{className:'empty'},h('b',{textContent:'Every film already has its own folder'}),document.createTextNode('Nothing to organise.')))}
+  else{
+    const sel=items.filter(i=>splitSel.has(i.id)); const gb=m=>sz(m);
+    p.append(h('p',{className:'sub',textContent:items.length+' films in '+new Set(items.map(i=>i.collection)).size+' folders. Plex: watched marks are kept per file, so check them after (keep "Empty trash" off in Plex until you have).'}));
+    const go2=h('button',{className:'btn primary',textContent:'Move '+sel.length+' films into their own folders',disabled:readOnly||!sel.length,onclick:async()=>{
+      if(!confirm('Move '+sel.length+' films? Nothing is overwritten and you can undo it.'))return;
+      const r=await (await fetch('api/split',{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:JSON.stringify({ids:sel.map(i=>i.id)})})).json();
+      splitPlan=null; await load(); toast(r.errors.length?r.done+' moved. '+r.errors[0]:r.done+' films moved'); go('organise')}});
+    p.append(h('div',{className:'inline'},go2,h('button',{className:'btn',textContent:'Untick all',onclick:()=>{splitSel.clear(); renderOrganise()}})));
+    const groups=new Map(); items.forEach(i=>{if(!groups.has(i.collection))groups.set(i.collection,[]); groups.get(i.collection).push(i)});
+    groups.forEach((list,name)=>{
+      const all=h('input',{type:'checkbox',checked:list.every(i=>splitSel.has(i.id)||i.blocked),ariaLabel:'Tick all of '+name}); all.onchange=()=>{list.forEach(i=>{if(!i.blocked)all.checked?splitSel.add(i.id):splitSel.delete(i.id)}); renderOrganise()};
+      p.append(h('h3',{},all,' '+name+' ',h('small',{textContent:list.length+' films'})));
+      list.forEach(i=>{const c=h('input',{type:'checkbox',checked:splitSel.has(i.id),disabled:!!i.blocked,ariaLabel:i.film}); c.onchange=()=>{c.checked?splitSel.add(i.id):splitSel.delete(i.id); renderOrganise()};
+        p.append(h('label',{className:'opt'},c,h('div',{},h('b',{textContent:i.film}),h('small',{textContent:i.files.map(f=>f.from.split('/').pop()).join('  +  ')+(i.blocked?'   BLOCKED: '+i.blocked:'')})),h('small',{textContent:sz(i.size)})))})})}
+  $('content').replaceChildren(p)}
+function render(){renderNav(); if(tab==='organise')return renderOrganise(); if(tab==='settings')return renderSettings(); $('bar').style.display=''; renderHead();renderGrid();renderBar();renderDrawer()}
 $('q').oninput=e=>{q=e.target.value.trim().toLowerCase();render()};
 $('scrim').onclick=closeDrawer;
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('modal').classList.contains('show')?$('modal').classList.remove('show'):closeDrawer()}});
