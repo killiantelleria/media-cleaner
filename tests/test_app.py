@@ -35,6 +35,16 @@ assert len(junk) == 6 and {j["group"] for j in junk} == {"Show A"}, junk
 assert app.restore(["media/tv/Show A/empty one", "media/tv/Show A/extra/junk.url"])["done"] == 2
 assert os.path.isdir(os.path.join(d, "media/tv/Show A/empty one")) and os.path.exists(os.path.join(d, "media/tv/Show A/extra/junk.url"))
 assert app.restore(["../media/tv/Show A/poster.jpg"])["done"] == 0
+# franchise folders are NOT duplicates; the same film twice IS; CD parts are not
+import shutil
+mk("media/movies/Bad Boys/Bad Boys 1995 (1080p).mkv", 900*MB); mk("media/movies/Bad Boys/Bad.Boys.II.2003.1080.BluRay.mp4", 900*MB); mk("media/movies/Bad Boys/Bad.Boys.For.Life.2020.mp4", 900*MB)
+mk("media/movies/Braveheart/Braveheart [HDRip][CD1].avi", 900*MB); mk("media/movies/Braveheart/Braveheart [HDRip][CD2].avi", 900*MB)
+mk("media/movies/Heat (1995)/Heat.1995.720p.mkv", 900*MB); mk("media/movies/Heat 1995 1080p/Heat.1995.1080p.BluRay.mkv", 900*MB)
+assert app.film_key("Bad.Boys.II.2003.1080.BluRay.X264.YIFY.mp4") == ("bad boys ii", "2003") and app.film_key("Braveheart [HDRip][CD1].avi") is None
+found_dups = sorted(i["name"] for i in app.scan("movies") if i["cat"] == "dup")
+assert len(found_dups) == 2 and all("Heat" in n for n in found_dups), found_dups
+for folder in ("Bad Boys", "Braveheart", "Heat (1995)", "Heat 1995 1080p"):
+    shutil.rmtree(os.path.join(d, "media/movies", folder))
 movie = app.scan("movies")
 assert [(i["name"], i["group"], i["year"]) for i in movie] == [("RARBG.txt", "Film Name", "2020")], movie
 a = app.art("tv", "Show A", "", "Show A"); assert a["poster"] and a["poster"].startswith("poster/"), a

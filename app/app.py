@@ -34,6 +34,21 @@ MB = 1024 * 1024
 TAIL = re.compile(r"[ ._\-\[(]*(S\d{1,2}(E\d{1,3})?|\d{3,4}p|(19|20)\d{2}|BluRay|WEB[- .]?(DL|Rip)|HDTV|x26[45]|HEVC)(?![A-Za-z0-9]).*$", re.I)
 
 
+PART = re.compile(r"(^|[ ._\-\[(])(cd|disc|disk|part|pt)[ ._\-]?\d+([ ._\-\])]|$)", re.I)
+
+
+def film_key(filename):
+    """Same film = same title and year. 'Bad.Boys.II.2003.1080p.mp4' -> ('bad boys ii', '2003'); parts (CD1, part 2) -> None."""
+    stem = os.path.splitext(filename)[0]
+    if PART.search(stem):
+        return None
+    years = list(re.finditer(r"(?<!\d)((?:19|20)\d{2})(?!\d)", stem))
+    year = years[-1].group(1) if years else ""
+    head = stem[:years[-1].start()] if years else TAIL.sub("", stem)
+    title = re.sub(r"[^a-z0-9]+", " ", head.lower().replace("&", " and ")).strip()
+    return (title, year) if title else None
+
+
 def title_of(name):
     """'Movie.Name.2019.720p.x264' -> ('Movie Name', '2019'). Folder names that are already clean stay as they are."""
     year = re.search(r"(?<!\d)((?:19|20)\d{2})(?!\d)", name[1:])
@@ -161,7 +176,7 @@ def scheduler():
 def scan(library):
     """Return the files worth looking at, each with a category. The settings decide which are low risk."""
     root = os.path.join(DATA, LIBRARIES[library])
-    found, episodes, holds_files = [], {}, set()
+    found, episodes, holds_files, films = [], {}, set(), {}
     prefs = settings()
     junk_ext, keep = set(prefs["extensions"]), [k.lower() for k in prefs["keep"]]
     for folder, dirs, files in os.walk(root, topdown=False):
@@ -206,13 +221,14 @@ def scan(library):
                     hit = EPISODE.search(name)
                     if library == "tv" and hit:
                         episodes.setdefault((title.lower(), hit.group(1).upper()), []).append(item)
+                    key = film_key(name) if library == "movies" else None
+                    if key:
+                        films.setdefault(key, []).append(item)
             elif ext not in SUBS:
                 cat = "other"
             if cat:
                 found.append(dict(item, cat=cat))
-        if library == "movies" and len(videos_here) > 1 and folder != root:
-            found += [dict(v, cat="dup") for v in videos_here]
-    for group_items in episodes.values():
+    for group_items in list(episodes.values()) + list(films.values()):
         if len(group_items) > 1:
             found += [dict(v, cat="dup") for v in group_items]
     found = [i for i in found if not any(k in i["path"].lower() for k in keep)]
