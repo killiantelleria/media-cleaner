@@ -100,6 +100,17 @@ if _sh.which("ffmpeg") and _sh.which("ffprobe"):
     shutil.rmtree(os.path.join(d, "media/movies/Short Film")); shutil.rmtree(os.path.join(d, "_junk/media/movies/Short Film"))
     print("join tested end to end")
 
+# ignore: one copy of a pair is kept, the pair stops being a duplicate; undo brings it back
+mk("media/tv/Show A/S09/Show A S09E01.mkv", 400*MB); mk("media/tv/Show A/S09/Show A S09E01 alternate ending.mkv", 400*MB)
+pair = [i for i in app.scan("tv") if "S09E01" in i["name"]]; assert len(pair) == 2 and all(i["cat"] == "dup" for i in pair), pair
+assert {i["dupkey"] for i in pair} == {"S09E01"}, pair
+alt = [i["path"] for i in pair if "alternate" in i["name"]]
+assert app.ignore("tv", alt)["done"] == 1
+assert not [i for i in app.scan("tv") if "S09E01" in i["name"] and i["cat"] == "dup"], "the pair must stop being a duplicate"
+assert app.read_json("ignored.json", {})[alt[0]]["cat"] == "dup"
+assert app.ignore("tv", alt, undo=True)["done"] == 1 and len([i for i in app.scan("tv") if i["cat"] == "dup" and "S09E01" in i["name"]]) == 2
+shutil.rmtree(os.path.join(d, "media/tv/Show A/S09"))
+
 srv = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler); threading.Thread(target=srv.serve_forever, daemon=True).start()
 app.Handler.log_message = lambda *x: None
 def get(path, pw="pw", data=None, extra={}):
@@ -109,7 +120,7 @@ def get(path, pw="pw", data=None, extra={}):
         with urllib.request.urlopen(req) as res: return res.status, res.read()
     except urllib.error.HTTPError as e: return e.code, b""
 assert get("")[0] == 200 and get("", pw="bad")[0] == 401
-code, body = get("api/all"); assert code == 200 and set(json.loads(body)) == {"tv", "movies", "junk", "disk", "readOnly", "settings", "runs", "next"}
+code, body = get("api/all"); assert code == 200 and set(json.loads(body)) == {"tv", "movies", "junk", "disk", "readOnly", "settings", "runs", "next", "ignored"}
 assert get(a["poster"])[0] == 200 and get("poster/../app.py")[0] == 404
 assert get("api/delete", data=b"{}")[0] == 403
 app.READ_ONLY = True

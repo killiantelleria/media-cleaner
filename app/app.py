@@ -191,13 +191,14 @@ def scan(library):
     found, episodes, holds_files, films, parts = [], {}, set(), {}, {}
     prefs = settings()
     junk_ext, keep = set(prefs["extensions"]), [k.lower() for k in prefs["keep"]]
+    ignored = read_json("ignored.json", {})
     for folder, dirs, files in os.walk(root, topdown=False):
         video_stems = {os.path.splitext(f)[0].lower() for f in files if os.path.splitext(f)[1].lower() in VIDEO}
         videos_here = []
         parts_dir = [] if folder == root else os.path.relpath(folder, root).split(os.sep)
         if files or any(os.path.join(folder, d) in holds_files or os.path.islink(os.path.join(folder, d)) for d in dirs):
             holds_files.add(folder)
-        elif folder != root:
+        elif folder != root and os.path.relpath(folder, DATA).replace(os.sep, "/") not in ignored:
             if not dirs:  # truly empty (parents of empty folders disappear when the last one is cleaned)
                 title, year = title_of(parts_dir[0])
                 found.append({"path": os.path.relpath(folder, DATA).replace(os.sep, "/"), "group": title, "year": year,
@@ -216,6 +217,8 @@ def scan(library):
             title, year = title_of(top)
             item = {"path": os.path.relpath(path, DATA).replace(os.sep, "/"), "group": title, "year": year,
                     "folder": parts_dir[0] if parts_dir else "", "name": "/".join(parts_dir[1:] + [name]), "size": size}
+            if item["path"] in ignored:
+                continue
             cat = None
             if name.lower() in JUNK_NAMES or ext in junk_ext:
                 cat = "junk"
@@ -243,10 +246,11 @@ def scan(library):
                 cat = "other"
             if cat:
                 found.append(dict(item, cat=cat))
-    for group_items in list(episodes.values()) + list(films.values()):
+    pairs = [(k[1], v) for k, v in episodes.items()] + [("same film", v) for v in films.values()]
+    for code, group_items in pairs:
         if len(group_items) > 1:
             name = min((v["group"] for v in group_items), key=len)  # copies in differently named folders still show as ONE title
-            found += [dict(v, cat="dup", group=name) for v in group_items]
+            found += [dict(v, cat="dup", group=name, dupkey=code) for v in group_items]
     for group_items in parts.values():
         if len(group_items) > 1:
             found += [dict(v, cat="parts") for v in group_items]
@@ -316,11 +320,30 @@ def junk_list():
     return sorted(items, key=lambda i: i["path"].lower())
 
 
+def ignore(library, paths, undo=False):
+    """Keep these as they are: they vanish from every list. Stored in CONFIG/ignored.json."""
+    with LOCK:
+        book = read_json("ignored.json", {})
+        if undo:
+            gone = [p for p in paths if p in book]
+            for p in gone:
+                del book[p]
+        else:
+            listed = {i["path"]: i for i in (scan(library) if library in LIBRARIES else [])}
+            gone = [p for p in paths if p in listed]
+            for p in gone:
+                i = listed[p]
+                book[p] = {"lib": library, "group": i["group"], "name": i["name"], "cat": i["cat"], "when": datetime.date.today().isoformat()}
+        write_json("ignored.json", book)
+    return {"done": len(gone), "errors": [] if len(gone) == len(paths) else ["%d not found" % (len(paths) - len(gone))]}
+
+
 def everything():
     disk = shutil.disk_usage(DATA)
     return {"tv": scan("tv"), "movies": scan("movies"), "junk": junk_list(),
             "disk": {"used": disk.used, "total": disk.total}, "readOnly": READ_ONLY,
             "settings": settings(), "runs": read_json("runs.json", [])[:5],
+            "ignored": [dict(v, path=k) for k, v in sorted(read_json("ignored.json", {}).items())],
             "next": next_run(settings()["schedule"], datetime.datetime.now()).strftime("%a %d %b, %H:%M") if settings()["schedule"]["on"] else ""}
 
 
@@ -571,7 +594,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.headers.get("X-Cleaner") != "1":  # another website cannot send this header
             return self.reply(403, "refused", "text/plain")
-        if READ_ONLY:
+        if READ_ONLY and self.path not in ("/api/ignore", "/api/unignore"):  # ignoring is a setting, not a file change
             return self.reply(200, json.dumps({"done": 0, "errors": ["preview mode: nothing was changed"]}))
         try:
             self.act(json.loads(raw or b"{}"))
@@ -582,6 +605,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/settings":
             write_json("settings.json", clean_settings(body))
             return self.reply(200, json.dumps({"done": 1, "errors": []}))
+        if self.path in ("/api/ignore", "/api/unignore"):
+            return self.reply(200, json.dumps(ignore(body.get("lib", ""), body.get("paths", []), self.path == "/api/unignore")))
         if self.path == "/api/run":
             entry = run_auto("run now")
             return self.reply(200, json.dumps({"done": entry["moved"], "errors": [entry["note"]] if entry["note"] else []}))
