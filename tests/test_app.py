@@ -100,6 +100,21 @@ if _sh.which("ffmpeg") and _sh.which("ffprobe"):
     shutil.rmtree(os.path.join(d, "media/movies/Short Film")); shutil.rmtree(os.path.join(d, "_junk/media/movies/Short Film"))
     print("join tested end to end")
 
+# which duplicate to suggest keeping: all of it comes from the settings
+mk_ = lambda n, mb: {"path": "media/tv/X/" + n, "size": mb * MB}
+ark = [mk_("The Ark S03E06 720p AMZN WEB-DL.mkv", 1230), mk_("The.Ark.S03E06.1080p.HEVC.x265.mkv", 481), mk_("The Ark S03E06 360p.mkv", 150), mk_("The Ark S03E06 2160p.mkv", 9000)]
+space = {"good": [1080, 720], "hevc": True, "size": "smaller"}
+best = lambda items, rank: max(items, key=lambda v: app.keep_score(v, rank))["path"]
+assert best(ark, space).endswith("1080p.HEVC.x265.mkv")
+assert best(ark, {"good": [], "hevc": True, "size": "larger"}).endswith("2160p.mkv"), "no good list: highest resolution wins"
+assert best(ark, {"good": [720], "hevc": True, "size": "smaller"}).endswith("720p AMZN WEB-DL.mkv"), "only 720p is good"
+two = [mk_("Show S01E01 720p x264.mkv", 900), mk_("Show S01E01 1080p x264.mkv", 1400)]
+assert best(two, space).endswith("720p x264.mkv") and best(two, {**space, "size": "larger"}).endswith("1080p x264.mkv")
+heva = [mk_("S 720p x264.mkv", 500), mk_("S 720p x265.mkv", 900)]
+assert best(heva, space).endswith("x265.mkv") and best(heva, {**space, "hevc": False}).endswith("720p x264.mkv")
+cfg = app.clean_settings({"dupGood": [1080, "720", 99, "x"], "dupHevc": False, "dupSize": "larger"})
+assert cfg["dupGood"] == [1080, 720] and cfg["dupHevc"] is False and cfg["dupSize"] == "larger", cfg
+assert app.clean_settings({})["dupGood"] == [720, 1080] or app.clean_settings({})["dupGood"] == [1080, 720]
 # ignore: one copy of a pair is kept, the pair stops being a duplicate; undo brings it back
 mk("media/tv/Show A/S09/Show A S09E01.mkv", 400*MB); mk("media/tv/Show A/S09/Show A S09E01 alternate ending.mkv", 400*MB)
 pair = [i for i in app.scan("tv") if "S09E01" in i["name"]]; assert len(pair) == 2 and all(i["cat"] == "dup" for i in pair), pair

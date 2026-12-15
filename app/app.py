@@ -48,6 +48,21 @@ def part_key(filename):
     return film_key(PART.sub(" ", stem) + ".x") if PART.search(stem) else None
 
 
+def quality_of(name):
+    """(resolution, is_hevc) read from the file name; resolution 0 = unknown."""
+    m = re.search(r"(2160p|4k|1080p|1080|720p|720|480p|360p)", name, re.I)
+    res = {"2160p": 2160, "4k": 2160, "1080p": 1080, "1080": 1080, "720p": 720, "720": 720, "480p": 480, "360p": 360}[m.group(1).lower()] if m else 0
+    return res, bool(re.search(r"x265|hevc|h\.?265", name, re.I))
+
+
+def keep_score(item, rank):
+    """Higher = better copy to keep. rank = {"good": [resolutions equally good], "hevc": bool, "size": "smaller"|"larger"}.
+    A good resolution beats any other; then higher resolution; then HEVC (if wanted); then file size."""
+    res, hevc = quality_of(os.path.basename(item["path"]))
+    tier = 10000 if res in rank["good"] else (res if res else 600)  # unknown resolution sits between 720p and 480p
+    return (tier, hevc if rank["hevc"] else 0, -item["size"] if rank["size"] == "smaller" else item["size"])
+
+
 def film_key(filename):
     """Same film = same title and year. 'Bad.Boys.II.2003.1080p.mp4' -> ('bad boys ii', '2003'); parts (CD1, part 2) -> None."""
     stem = os.path.splitext(filename)[0]
@@ -79,6 +94,9 @@ DEFAULTS = {
     "schedule": {"on": False, "every": "weekly", "day": 6, "time": "05:00"},
     "purgeDays": 0,                   # delete from junk after N days; 0 = never
     "limit": 2000,                    # a scheduled run stops if it would move more than this
+    "dupGood": [720, 1080],           # which duplicate to suggest keeping: these resolutions are equally good
+    "dupHevc": True,                  # ... then prefer the HEVC (x265) encoding
+    "dupSize": "smaller",             # ... then keep the smaller or the larger file
 }
 LOCK = threading.RLock()
 
@@ -126,6 +144,12 @@ def clean_settings(raw):
             s[key] = max(0, min(top, int(raw.get(key, s[key]))))
         except (TypeError, ValueError):
             pass
+    if isinstance(raw.get("dupGood"), list):
+        s["dupGood"] = sorted({int(r) for r in raw["dupGood"] if str(r).isdigit() and int(r) in (2160, 1080, 720, 480, 360)}, reverse=True)
+    if "dupHevc" in raw:
+        s["dupHevc"] = bool(raw["dupHevc"])
+    if raw.get("dupSize") in ("smaller", "larger"):
+        s["dupSize"] = raw["dupSize"]
     return s
 
 
@@ -250,7 +274,9 @@ def scan(library):
     for code, group_items in pairs:
         if len(group_items) > 1:
             name = min((v["group"] for v in group_items), key=len)  # copies in differently named folders still show as ONE title
-            found += [dict(v, cat="dup", group=name, dupkey=code) for v in group_items]
+            rank = {"good": prefs["dupGood"], "hevc": prefs["dupHevc"], "size": prefs["dupSize"]}
+            best = max(group_items, key=lambda v: keep_score(v, rank))
+            found += [dict(v, cat="dup", group=name, dupkey=code, best=v is best) for v in group_items]
     for group_items in parts.values():
         if len(group_items) > 1:
             found += [dict(v, cat="parts") for v in group_items]

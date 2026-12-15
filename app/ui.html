@@ -136,11 +136,12 @@ function pump(){while(busy<3&&queue.length){const [key,f,lib]=queue.shift(); bus
 let pending; function redraw(){clearTimeout(pending); pending=setTimeout(()=>{if(!$('modal').classList.contains('show'))redrawNow()},150)}
 function dupRows(sect,items){
   const byKey=new Map(); items.forEach(f=>{const k=f.dupkey||'same film'; if(!byKey.has(k))byKey.set(k,[]); byKey.get(k).push(f)});
-  sect.append(h('div',{className:'hint'},h('button',{className:'btn',textContent:'Tick the smaller copy of every pair',onclick:()=>{byKey.forEach(l=>{[...l].sort((a,b)=>b.size-a.size).slice(1).forEach(f=>picked.add(f.id))}); render()}})));
+  const how=prefs?[(prefs.dupGood.length?prefs.dupGood.map(r=>r+'p').join('/')+' first':'highest resolution'),prefs.dupHevc?'HEVC':'',prefs.dupSize==='smaller'?'smaller file':'larger file'].filter(Boolean).join(', '):'';
+  sect.append(h('div',{className:'hint'},h('button',{className:'btn',textContent:'Suggest what to remove, for every pair',onclick:()=>{items.filter(f=>!f.best).forEach(f=>picked.add(f.id)); render()}}),h('small',{textContent:'  keeps the copy that '+how+'. Change this in Settings.'})));
   [...byKey].sort((a,b)=>a[0].localeCompare(b[0],undefined,{numeric:true})).forEach(([key,l])=>{
-    l.sort((a,b)=>b.size-a.size);
-    sect.append(h('div',{className:'hint'},h('b',{textContent:key+' - '+l.length+' copies  '}),h('button',{className:'btn',textContent:'tick the smaller',onclick:()=>{l.slice(1).forEach(f=>picked.add(f.id)); render()}})));
-    l.forEach((f,i)=>{const c=check([f],'Tick '+f.name); sect.append(h('label',{className:'row'+(picked.has(f.id)?' sel':'')},c,h('span',{textContent:f.name}),h('small',{textContent:(i===0?'largest, ':'')+sz(f.size)})))})})}
+    l.sort((a,b)=>(b.best-a.best)||(b.size-a.size));
+    sect.append(h('div',{className:'hint'},h('b',{textContent:key+' - '+l.length+' copies  '}),h('button',{className:'btn',textContent:'suggest',onclick:()=>{l.filter(f=>!f.best).forEach(f=>picked.add(f.id)); render()}})));
+    l.forEach((f,i)=>{const c=check([f],'Tick '+f.name); sect.append(h('label',{className:'row'+(picked.has(f.id)?' sel':'')},c,h('span',{textContent:f.name}),h('small',{textContent:(f.best?'suggested to keep, ':'')+sz(f.size)})))})})}
 function renderDrawer(){
  const d=$('drawer'); const list=shown().filter(f=>f.group===openGroup);
  if(!openGroup||!list.length){d.classList.remove('show');$('scrim').classList.remove('show');openGroup=null;return}
@@ -199,6 +200,7 @@ async function send(what,body,verb,undo){
  const r=await (await fetch('api/'+what,{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:JSON.stringify(body)})).json();
  await load(); toast(verb==='saved'&&!r.errors.length?'Settings saved':r.errors.length?r.done+' '+verb+'. '+r.errors[0]:r.done+' files '+verb, r.done&&!r.errors.length?undo:null)}
 const HELP={junk:['Junk file types','Text files, info files, links, torrents and system leftovers.'],image:['Loose images','Pictures that are not posters, fanart or episode thumbnails.'],sample:['Samples','Short preview videos named sample.'],folder:['Empty folders','Folders with nothing inside.'],extra:['Extras','Videos under 50 MB, such as deleted scenes.'],other:['Other files','Anything else: mp3, documents and so on.']};
+function renderSettingsWith(s){prefs=s; renderSettings()}
 function renderSettings(){
  $('title').textContent='Settings'; $('sub').textContent='What counts as low risk, and when it gets cleaned on its own.'; $('filters').replaceChildren(); $('bar').style.display='none';
  const s=JSON.parse(JSON.stringify(prefs)); const p=h('div',{className:'panel'});
@@ -219,6 +221,15 @@ function renderSettings(){
  p.append(h('h3',{textContent:'Safety'}),h('div',{className:'inline'},'Delete from Junk after',num(s.purgeDays,v=>s.purgeDays=v,'Days'),'days (0 = never)'),h('div',{className:'inline'},'Stop an automatic run above',num(s.limit,v=>s.limit=v,'Limit'),'files'));
  p.append(h('div',{className:'inline'},h('button',{className:'btn primary',textContent:'Save settings',onclick:()=>send('settings',s,'saved')}),
   h('button',{className:'btn',textContent:'Run low-risk clean now',onclick:()=>modal('Clean all low-risk files now?','They are moved to Junk and can be restored. Saved settings are used.','Clean now','primary',()=>send('run',{},'moved to Junk'))})));
+p.append(h('h3',{textContent:'Duplicates: which copy to suggest keeping'}));
+ const presets=h('div',{className:'inline'},h('small',{textContent:'Presets: '}),
+  h('button',{className:'btn',textContent:'Save space',onclick:()=>{s.dupGood=[1080,720]; s.dupHevc=true; s.dupSize='smaller'; renderSettingsWith(s)}}),
+  h('button',{className:'btn',textContent:'Best quality',onclick:()=>{s.dupGood=[]; s.dupHevc=true; s.dupSize='larger'; renderSettingsWith(s)}}));
+ const res=h('div',{className:'inline'},h('span',{textContent:'Good enough (all equal):'}));
+ [2160,1080,720,480].forEach(r=>{const c=h('input',{type:'checkbox',checked:s.dupGood.includes(r),ariaLabel:r+'p'}); c.onchange=()=>{s.dupGood=c.checked?[...new Set([...s.dupGood,r])].sort((a,b)=>b-a):s.dupGood.filter(x=>x!==r)}; res.append(h('label',{},c,' '+(r===2160?'4K':r+'p')+'  '))});
+ const hv=h('select',{className:'field',ariaLabel:'HEVC'}); [[true,'Prefer HEVC (x265): smaller files, same quality'],[false,'Ignore the encoding']].forEach(([v,x])=>hv.append(h('option',{value:String(v),textContent:x,selected:s.dupHevc===v}))); hv.onchange=()=>s.dupHevc=hv.value==='true';
+ const sz2=h('select',{className:'field',ariaLabel:'Size'}); [['smaller','Between equals, keep the smaller file'],['larger','Between equals, keep the larger file']].forEach(([v,x])=>sz2.append(h('option',{value:v,textContent:x,selected:s.dupSize===v}))); sz2.onchange=()=>s.dupSize=sz2.value;
+ p.append(presets,res,h('div',{className:'inline'},hv),h('div',{className:'inline'},sz2),h('p',{className:'sub',textContent:'With nothing ticked, the highest resolution wins. This only suggests which boxes to tick: nothing is removed until you press Clean.'}));
  p.append(h('h3',{textContent:'Kept (ignored) items: '+ignoredList.length}));
  if(!ignoredList.length)p.append(h('p',{className:'sub',textContent:'Nothing ignored. Use "Keep (ignore)" on files you want left alone, such as an alternate ending.'}));
  ignoredList.forEach(i=>p.append(h('div',{className:'opt'},h('div',{},h('b',{textContent:i.group+' / '+i.name}),h('small',{textContent:i.cat+', since '+i.when})),h('button',{className:'btn',textContent:'Stop ignoring',onclick:async()=>{await fetch('api/unignore',{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:JSON.stringify({lib:i.lib,paths:[i.path]})}); load()}}))));
