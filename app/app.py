@@ -49,33 +49,43 @@ def part_key(filename):
 
 
 def quality_of(name):
-    """(resolution, is_hevc) read from the file name; resolution 0 = unknown."""
-    m = re.search(r"(2160p|4k|1080p|1080|720p|720|480p|360p)", name, re.I)
-    res = {"2160p": 2160, "4k": 2160, "1080p": 1080, "1080": 1080, "720p": 720, "720": 720, "480p": 480, "360p": 360}[m.group(1).lower()] if m else 0
-    return res, bool(re.search(r"x265|hevc|h\.?265", name, re.I))
+    """(resolution, efficient codec) from a file name. Resolution 0 = unknown. HEVC/x265 and AV1 count as efficient."""
+    m = re.search(r"(2160p|4k|uhd|1080[pi]|1080|720p|720|576p|480p|360p)", name, re.I)
+    res = {"2160p": 2160, "4k": 2160, "uhd": 2160, "1080p": 1080, "1080i": 1080, "1080": 1080, "720p": 720, "720": 720, "576p": 576, "480p": 480, "360p": 360}[m.group(1).lower()] if m else 0
+    return res, bool(re.search(r"x265|hevc|h\.?265|\bav1\b", name, re.I))
 
 
 def source_of(name):
-    """Where the video came from: 4 BluRay, 3 WEB-DL, 2 WEBRip or unknown, 1 TV capture or DVD, 0 camera."""
+    """Where the video came from (Sonarr/Radarr vocabulary): 4 BluRay or remux, 3 WEB-DL (or plain WEB), 2 WEBRip or unknown,
+    1 TV capture or DVD, 0 camera, telesync, screener or workprint."""
     n = name.lower().replace(".", " ").replace("_", " ").replace("-", " ")
-    if re.search(r"\b(cam|camrip|hdcam|telesync|ts|hdts|telecine)\b", n):
+    if re.search(r"\b(cam|camrip|hdcam|telesync|ts|hdts|telecine|tc|workprint|wp|dvdscr|screener|scr|r5)\b", n):
         return 0
+    if re.search(r"\bweb ?rip\b", n):
+        return 2
     if re.search(r"\b(bluray|blu ray|bdrip|brrip|bdremux|remux)\b", n):
         return 4
-    if re.search(r"\b(web dl|webdl|amzn|nf|dsnp|atvp|hmax|max|pcok|stan|itunes)\b", n):
+    if re.search(r"\b(web dl|webdl|web|amzn|nf|dsnp|atvp|hmax|max|pcok|stan|itunes)\b", n):
         return 3
-    if re.search(r"\b(hdtv|pdtv|dvbrip|sdtv|tvrip|dvdrip|hdrip|dvd)\b", n):
+    if re.search(r"\b(hdtv|pdtv|dsr|dsrip|dvbrip|sdtv|tvrip|dvdrip|hdrip|dvd)\b", n):
         return 1
     return 2
 
 
+def is_fixed(name):
+    """PROPER / REPACK / RERIP: a corrected release of the same thing."""
+    return bool(re.search(r"\b(proper|repack|rerip)\b", name.lower().replace(".", " ").replace("_", " ").replace("-", " ")))
+
+
 def keep_score(item, rank):
-    """Higher = better copy to keep. rank = {"good": [resolutions equally good], "hevc": bool, "size": "smaller"|"larger"}.
-    A good resolution beats any other; then higher resolution; then HEVC (if wanted); then a better source if wanted (BluRay, WEB-DL over HDTV); then file size."""
-    res, hevc = quality_of(os.path.basename(item["path"]))
+    """Higher = better copy to keep. rank = {"good": [resolutions equally good], "source": bool, "hevc": bool, "size": "smaller"|"larger"}.
+    Order: a good resolution beats any other, then higher resolution; efficient codec (if wanted); better source (if wanted);
+    a PROPER/REPACK over the original; then file size."""
+    name = os.path.basename(item["path"])
+    res, hevc = quality_of(name)
     tier = 10000 if res in rank["good"] else (res if res else 600)  # unknown resolution sits between 720p and 480p
-    source = source_of(os.path.basename(item["path"])) if rank.get("source") else 0
-    return (tier, hevc if rank["hevc"] else 0, source, -item["size"] if rank["size"] == "smaller" else item["size"])
+    source = source_of(name) if rank.get("source") else 0
+    return (tier, hevc if rank["hevc"] else 0, source, is_fixed(name), -item["size"] if rank["size"] == "smaller" else item["size"])
 
 
 def film_key(filename):

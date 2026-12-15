@@ -116,6 +116,12 @@ assert [app.source_of(n) for n in ("S 720p HDTV x264.mkv", "S 720p AMZN WEB-DL.m
 hd = [mk_("T S03E20 720p HDTV x264.mkv", 870), mk_("T S03E20 720p WEB-DL x264.mkv", 972)]
 assert best(hd, space).endswith("WEB-DL x264.mkv"), "same resolution: the better source wins even though it is larger"
 assert best(hd, {**space, "source": False}).endswith("HDTV x264.mkv"), "source ignored: the smaller file wins"
+assert [app.quality_of(n)[0] for n in ("S 4K.mkv", "S UHD.mkv", "S 1080i.ts", "S 576p.mkv", "S 480p.mkv", "S.mkv")] == [2160, 2160, 1080, 576, 480, 0]
+assert app.quality_of("S 1080p AV1.mkv")[1] and app.quality_of("S 1080p H.265.mkv")[1] and not app.quality_of("S 1080p H264.mkv")[1]
+assert [app.source_of(n) for n in ("S 1080p WEB H264.mkv", "S 1080p WEBRip.mkv", "S 1080p Remux.mkv", "S DVDSCR.avi", "S 480p DVDRip.avi", "S.WEB-DL.mkv", "S HDTV.mkv")] == [3, 2, 4, 0, 1, 3, 1]
+assert app.is_fixed("S.S01E01.PROPER.720p.mkv") and app.is_fixed("S REPACK 720p.mkv") and not app.is_fixed("S 720p.mkv")
+fx = [mk_("S S01E01 720p WEB-DL x264.mkv", 800), mk_("S S01E01 PROPER 720p WEB-DL x264.mkv", 900)]
+assert best(fx, space).endswith("PROPER 720p WEB-DL x264.mkv"), "the corrected release beats the original, even though larger"
 cfg = app.clean_settings({"dupGood": [1080, "720", 99, "x"], "dupHevc": False, "dupSize": "larger"})
 assert cfg["dupGood"] == [1080, 720] and cfg["dupHevc"] is False and cfg["dupSize"] == "larger", cfg
 assert app.clean_settings({})["dupGood"] == [720, 1080] or app.clean_settings({})["dupGood"] == [1080, 720]

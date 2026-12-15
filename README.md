@@ -48,6 +48,18 @@ Subtitles and videos of 50 MB or more are never junk.
 
 It is young software. Keep a backup or snapshots of anything you cannot replace.
 
+## Which duplicate to keep
+
+When the same film or episode exists twice, the page marks one copy as "suggested to keep". The rules are in **Settings**, and the defaults come from how Sonarr and Radarr describe quality (resolution, source, codec):
+
+1. **Resolution:** the ones you tick as "good enough" (default 720p and 1080p) rank equally and beat everything else. Then higher resolution. With nothing ticked, the highest wins.
+2. **Efficient codec:** HEVC / x265 / H.265 or AV1 first (smaller files at the same quality), or ignored.
+3. **Source:** BluRay or remux, then WEB-DL (a plain "WEB" tag too), then WEBRip, then HDTV, DVD and TV captures, then camera, telesync and screeners. Names that say nothing count as WEBRip.
+4. **PROPER / REPACK / RERIP** over the original release.
+5. **File size:** the smaller one (default) or the larger one.
+
+Names can lie, and some say nothing: look before you press Clean. The page only ticks boxes.
+
 ## Install
 
 ```bash
