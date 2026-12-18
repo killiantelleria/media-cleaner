@@ -65,14 +65,19 @@ Names can lie, and some say nothing: look before you press Clean. The page only 
 ```bash
 git clone https://github.com/killiantelleria/media-cleaner
 cd media-cleaner
-cp .env.example .env        # set CLEANER_PASSWORD and DATA_DIR
+cp .env.example .env        # set DATA_DIR and TRUSTED_GATE
 mkdir -p config && sudo chown 99:100 config
 docker compose up -d --build
 ```
 
-Open `http://your-server:8787`. Any user name, your password.
+### Sign-in
 
-The page uses plain HTTP with a password. Keep it on your home network or behind a VPN or HTTPS reverse proxy. Do not expose it to the internet.
+The cleaner has no password of its own. It runs behind a sign-in gate (a reverse proxy with forward auth, for example
+Caddy `forward_auth` with Authelia or a small login service) that checks the user and passes the name in the
+`Remote-User` header. The cleaner believes that header only from the gate's address (`TRUSTED_GATE`, comma separated)
+and refuses every other request with 401. Publish no port for the cleaner itself: only the gate may reach it, or anyone
+on the network could send a fake `Remote-User`. Changes need the header `X-Cleaner: 1`; the gate should also check the
+request's origin and a CSRF token. Do not expose it to the internet.
 
 ### Unraid
 

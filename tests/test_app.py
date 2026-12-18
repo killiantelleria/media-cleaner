@@ -1,7 +1,7 @@
 """Run: python tests/test_app.py  (works on a throwaway folder, no internet)."""
 import base64, json, os, sys, tempfile, threading, time, urllib.error, urllib.request
 d = tempfile.mkdtemp()
-os.environ.update(DATA_DIR=d, CONFIG_DIR=os.path.join(d, "cfg"), CLEANER_PASSWORD="pw", POSTERS_ONLINE="0")
+os.environ.update(DATA_DIR=d, CONFIG_DIR=os.path.join(d, "cfg"), TRUSTED_GATE="127.0.0.1", POSTERS_ONLINE="0")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app")); sys.dont_write_bytecode = True
 import app
 
@@ -208,13 +208,18 @@ shutil.rmtree(os.path.join(d, "media/tv/Show A/S09"))
 
 srv = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler); threading.Thread(target=srv.serve_forever, daemon=True).start()
 app.Handler.log_message = lambda *x: None
-def get(path, pw="pw", data=None, extra={}):
+def get(path, user="killian", data=None, extra={}):
     req = urllib.request.Request("http://127.0.0.1:%d/%s" % (srv.server_port, path), data=data,
-                                 headers={"Authorization": "Basic " + base64.b64encode(("u:" + pw).encode()).decode(), **extra})
+                                 headers={**({"Remote-User": user} if user else {}), **extra})
     try:
         with urllib.request.urlopen(req) as res: return res.status, res.read()
     except urllib.error.HTTPError as e: return e.code, b""
-assert get("")[0] == 200 and get("", pw="bad")[0] == 401
+# sign-in is the gate's job (knas-auth tests cover sessions, tokens only on /api/*, CSRF); here: only the gate is believed
+assert get("")[0] == 200 and get("", user=None)[0] == 401 and get("api/all", user=None)[0] == 401
+assert get("ui.js")[0] == 200 and get("ui.css")[0] == 200
+app.TRUSTED_GATE = {"10.9.9.9"}                       # a forged Remote-User from any other address is refused
+assert get("")[0] == 401 and get("api/delete", data=b"{}", extra={"X-Cleaner": "1"})[0] == 401 and app.junk_list()
+app.TRUSTED_GATE = {"127.0.0.1"}
 code, body = get("api/all"); assert code == 200 and set(json.loads(body)) == {"tv", "movies", "junk", "disk", "readOnly", "settings", "runs", "next", "ignored", "plex"}
 assert get(a["poster"])[0] == 200 and get("poster/../app.py")[0] == 404
 assert get("api/delete", data=b"{}")[0] == 403

@@ -5,10 +5,9 @@ services:
     container_name: media-cleaner
     # user id and group id that own your media files (99:100 = nobody:users on Unraid)
     user: "${PUID:-99}:${PGID:-100}"
-    ports:
-      - "${PORT:-8787}:8787"
+    # no published port: only the sign-in gate (on the same Docker network) reaches it
     environment:
-      CLEANER_PASSWORD: ${CLEANER_PASSWORD:?set it in .env}
+      TRUSTED_GATE: ${TRUSTED_GATE:?set the gate address in .env}
       TV_DIR: ${TV_DIR:-media/tv}
       MOVIES_DIR: ${MOVIES_DIR:-media/movies}
       SEERR_URL: ${SEERR_URL:-}

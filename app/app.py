@@ -5,7 +5,7 @@ Nothing is removed by a scan. "Move to junk" only renames files into JUNK (same 
 instant, restorable). Only "Delete for good" erases, and only inside JUNK.
 Standard library only.
 """
-import base64, datetime, gzip, logging, logging.handlers, traceback, hashlib, hmac, json, os, re, shutil, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
+import datetime, gzip, logging, logging.handlers, traceback, hashlib, hmac, json, os, re, shutil, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DATA = os.path.realpath(os.environ.get("DATA_DIR", "/data"))
@@ -21,7 +21,10 @@ ONLINE = os.environ.get("POSTERS_ONLINE", "1") == "1"    # 0 = never contact the
 READ_ONLY = os.environ.get("READ_ONLY", "0") == "1"      # 1 = look only, refuse every change
 HOST = os.environ.get("HOST", "0.0.0.0")
 UI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html")
-PASSWORD = os.environ.get("CLEANER_PASSWORD", "")
+# Sign-in is done by the kNAS gate (Caddy + knas-auth) in front of this app: the gate checks the browser session or the
+# script token and passes the user in Remote-User. Only requests from the gate's address are believed; this container
+# publishes no port, so nothing else can reach it. Empty TRUSTED_GATE = every request is refused.
+TRUSTED_GATE = {x.strip() for x in os.environ.get("TRUSTED_GATE", "").split(",") if x.strip()}
 PORT = int(os.environ.get("PORT", "8787"))
 
 VIDEO = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".mpg", ".m2ts", ".iso"}
@@ -518,11 +521,30 @@ def stream_layout(path):
     return sorted(line.strip() for line in out.splitlines() if line.strip())
 
 
-def packet_counts(path):
-    """Number of packets in each stream, in stream order (reads the whole file, but does not decode it)."""
-    out = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-show_entries", "stream=codec_type,nb_read_packets", "-of", "csv=p=0", path],
-                         capture_output=True, text=True, timeout=1800).stdout
-    return [int(line.split(",")[1]) for line in out.splitlines() if line.count(",") == 1 and line.split(",")[1].isdigit()]
+def stream_totals(path):
+    """{stream index: [kind, packets, payload bytes]} (reads the whole file, but does not decode it)."""
+    totals = {}
+    with subprocess.Popen(["ffprobe", "-v", "error", "-show_entries", "packet=codec_type,stream_index,size", "-of", "csv=p=0", path],
+                          stdout=subprocess.PIPE, text=True) as run:
+        for line in run.stdout:
+            cell = line.strip().split(",")
+            if len(cell) >= 3 and cell[1].isdigit() and cell[2].isdigit():
+                entry = totals.setdefault(int(cell[1]), [cell[0], 0, 0])
+                entry[1] += 1
+                entry[2] += int(cell[2])
+    return totals
+
+
+def same_data(parts, joined):
+    """Every stream must hold exactly the parts' bytes, and video exactly their frames. Other streams may differ by one
+    packet per seam: two audio chunks can be merged into one there without losing a byte."""
+    if not joined or any(set(p) != set(joined) for p in parts):
+        return False
+    for index, (kind, count, size) in joined.items():
+        want_count = sum(p[index][1] for p in parts)
+        if size != sum(p[index][2] for p in parts) or abs(count - want_count) > (0 if kind == "video" else len(parts) - 1):
+            return False
+    return True
 
 
 def stream_seconds(path):
@@ -551,9 +573,8 @@ def check_joined(out, sources, lengths):
     4. the picture decodes cleanly at the start, at every seam and at the end."""
     if stream_layout(out) != stream_layout(sources[0]):
         raise RuntimeError("the joined file has different streams from the parts (audio or video lost): parts kept")
-    want = [sum(col) for col in zip(*[packet_counts(s) for s in sources])]
-    if packet_counts(out) != want:
-        raise RuntimeError("the joined file does not hold exactly the parts' packets (something was lost or added): parts kept")
+    if not same_data([stream_totals(s) for s in sources], stream_totals(out)):
+        raise RuntimeError("the joined file does not hold exactly the parts' data (something was lost or added): parts kept")
     ends = stream_seconds(out)
     if "video" in ends and "audio" in ends and abs(ends["video"] - ends["audio"]) > 2:
         raise RuntimeError("picture and sound end %.1f s apart: parts kept" % abs(ends["video"] - ends["audio"]))
@@ -607,7 +628,9 @@ def join_job(job, library, paths):
         if proc.wait() != 0:
             raise RuntimeError(proc.stderr.read()[-300:] or "ffmpeg failed")
         os.remove(listfile)
-        if abs(probe_seconds(tmp) - total) > 3:
+        # Only "too long" fails here. An AVI header can claim more time than its packets hold, so a shorter result is
+        # judged by check_joined, which proves that no packet was lost and that picture and sound end together.
+        if probe_seconds(tmp) - total > 3:
             raise RuntimeError("the joined file is %.0f s, the parts add up to %.0f s: parts kept" % (probe_seconds(tmp), total))
         job["msg"] = "checking that the new file plays"
         check_joined(tmp, sources, lengths)
@@ -905,21 +928,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", kind if isinstance(body, bytes) else kind + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")  # the page and the data are always fetched fresh (a phone kept showing an old copy)
+        self.send_header("X-Content-Type-Options", "nosniff")
         if code == 401:
-            self.send_header("WWW-Authenticate", 'Basic realm="Media cleaner"')
             self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
 
     def allowed(self):
-        head = self.headers.get("Authorization", "")
-        try:
-            given = base64.b64decode(head.split(" ", 1)[1]).decode().split(":", 1)[1]
-        except Exception:
-            given = ""
-        if hmac.compare_digest(given.encode(), PASSWORD.encode()):
+        """Only the kNAS gate may call (it has checked the sign-in); anything else gets 401."""
+        if self.client_address[0] in TRUSTED_GATE and self.headers.get("Remote-User"):
             return True
-        self.reply(401, "password needed", "text/plain")
+        self.reply(401, json.dumps({"error": "sign in through kNAS"}))
         return False
 
     def do_GET(self):
@@ -945,6 +964,9 @@ class Handler(BaseHTTPRequestHandler):
                 if "/" in folder or "\\" in folder or folder in (".", ".."):
                     folder = ""
                 return self.reply(200, json.dumps(art(get["lib"], get["title"], get.get("year", ""), folder)))
+        if url.path in ("/ui.css", "/ui.js"):
+            with open(os.path.join(os.path.dirname(UI), url.path[1:]), "rb") as f:
+                return self.reply(200, f.read(), "text/css" if url.path.endswith(".css") else "text/javascript")
         if url.path == "/logo.svg":
             with open(os.path.join(os.path.dirname(UI), "logo.svg"), "rb") as f:
                 return self.reply(200, f.read(), "image/svg+xml")
@@ -973,6 +995,8 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     log.error("page error (unreadable)")
             return self.reply(200, "{}")
+        if self.path not in ("/api/clienterror",):
+            log.info("%s asked %s", self.headers.get("Remote-User", "?"), self.path)
         if READ_ONLY and self.path not in ("/api/ignore", "/api/unignore"):  # ignoring is a setting, not a file change
             return self.reply(200, json.dumps({"done": 0, "errors": ["preview mode: nothing was changed"]}))
         try:
@@ -1015,10 +1039,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    if not PASSWORD:
-        raise SystemExit("Set CLEANER_PASSWORD in the stack's .env file.")
     os.umask(0o002)
     setup_logging()
     threading.Thread(target=scheduler, daemon=True).start()
-    log.info("start: port %s, data %s, read-only %s, plex %s, schedule %s", PORT, DATA, READ_ONLY, bool(PLEX_URL and PLEX_TOKEN), settings()["schedule"]["on"])
+    if not TRUSTED_GATE:
+        log.warning("TRUSTED_GATE is not set: every web request is refused (the gate's address must be set)")
+    log.info("start: gate %s, port %s, data %s, read-only %s, plex %s, schedule %s", ",".join(TRUSTED_GATE) or "-", PORT, DATA, READ_ONLY, bool(PLEX_URL and PLEX_TOKEN), settings()["schedule"]["on"])
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
