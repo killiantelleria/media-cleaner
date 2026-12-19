@@ -363,6 +363,27 @@ app.SEERR_COUNT.clear(); assert json.loads(get("api/all")[1])["seerr"]["failed"]
 FakeSeerr.extra = {}
 app.SEERR_COUNT["v"] = (base, time.time(), 99); assert post("api/secrets", {"seerrKey": LOGIN_KEY})["done"] == 1 and "v" not in app.SEERR_COUNT
 assert json.loads(get("api/all")[1])["seerr"]["failed"] == 1
+# round 3: plain errors, no history row for an attempt that never reached Seerr, address with a path, total and fresh badge
+refused = urllib.error.URLError(ConnectionRefusedError(10061, "[WinError 10061] connexion refusee"))
+for exc, want in [(refused, "Seerr did not answer (is it running? check the address)"), (urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed")), "Seerr did not answer (is it running? check the address)"),
+                  (TimeoutError("timed out"), "Seerr took too long to answer"), (urllib.error.URLError(TimeoutError("timed out")), "Seerr took too long to answer"),
+                  (urllib.error.HTTPError("u", 401, "x", {}, None), "Seerr refused the key (401)"), (urllib.error.HTTPError("u", 403, "x", {}, None), "Seerr refused the key (403)"),
+                  (urllib.error.HTTPError("u", 502, "x", {}, None), "Seerr said 502"), (OSError(111, "[Errno 111] Connection refused"), "Seerr did not answer (is it running? check the address)")]:
+    assert app.seerr_error_text(exc) == want, (exc, app.seerr_error_text(exc))
+PLAIN = "Seerr did not answer (is it running? check the address)"; before_hist = app.read_json("seerr-retry.json", [])
+assert post("api/secrets", {"seerrUrl": "http://127.0.0.1:1"})["done"] == 1
+out = post("api/seerr-retry", {}); assert out["errors"] == [PLAIN] and out["done"] == 0, out
+assert app.read_json("seerr-retry.json", []) == before_hist, "an attempt that never reached Seerr leaves no history row"
+assert post("api/seerr-test", {})["errors"] == [PLAIN]
+code, sr = seerr_get(); assert sr["error"] == PLAIN and "Errno" not in json.dumps(sr) and "WinError" not in json.dumps(sr), sr
+assert post("api/secrets", {"seerrUrl": base})["done"] == 1
+assert post("api/seerr-test", {"seerrUrl": base + "/seerr", "seerrKey": ""})["errors"] == ["Seerr said 404"], "an address with a path is accepted, as in Save"
+FakeSeerr.extra = {"rows": [{"id": 100 + i, "type": "movie", "createdAt": "2026-12-01T00:00:00.000Z", "media": {"tmdbId": 5000 + i}} for i in range(49)], "page": {"pageInfo": {"results": 60}}}
+app.SEERR_COUNT.clear(); code, sr = seerr_get(); assert len(sr["failed"]) == 50 and sr["total"] == 60, sr.get("total")
+del FakeSeerr.calls[:]; assert json.loads(get("api/all")[1])["seerr"]["failed"] == 60 and not FakeSeerr.calls, "the list call refreshed the badge"
+FakeSeerr.extra = {}; seerr_get(); assert "total" not in seerr_get()[1]
+out = post("api/seerr-retry", {}); del FakeSeerr.calls[:]
+assert json.loads(get("api/all")[1])["seerr"]["failed"] == out["stillFailed"] == 1 and not FakeSeerr.calls, "a retry run refreshed the badge"
 responses.append(get("api/all")[1])
 assert all(LOGIN_KEY.encode() not in r and b"wrong-key" not in r for r in responses), "no key in any response"
 assert LOGIN_KEY not in app.read_log(5000) and "wrong-key" not in app.read_log(5000), "no key in the log"
