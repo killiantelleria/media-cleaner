@@ -85,7 +85,7 @@ pre{font-family:var(--mono)!important;background:var(--sunken)!important;color:v
 .alert{border:1px solid var(--warning);border-radius:var(--r3);padding:16px 20px;color:var(--muted)}.alert b{display:block;color:var(--warning);font-size:16px;font-weight:600;margin-bottom:4px}
 .about p{margin-top:10px}.about b{font-size:18px}
 .log{max-height:320px;overflow:auto;font-size:12px;padding:10px;border-radius:var(--r2);white-space:pre-wrap;margin-top:10px}
-@media(pointer:coarse){.btn,.filter,.nav{min-height:44px}.field,input.field,.search input,.box input{font-size:16px;min-height:44px}.close{width:44px;height:44px;top:8px;right:8px}.row small{white-space:normal;text-align:right}}
+@media(pointer:coarse){.btn,.filter,.nav{min-height:44px}.field,input.field,.search input,.box input{font-size:16px}.field,input.field,.box input{min-height:44px}.search{height:auto;min-height:46px}.search input{align-self:stretch}.close{width:44px;height:44px;top:8px;right:8px}.row small{white-space:normal;text-align:right}}
 @media(max-width:760px){
  .app{display:block}aside{position:sticky;top:52px;z-index:3;height:auto;flex-direction:row;overflow-x:auto;padding:8px 10px;border-right:0;border-bottom:1px solid var(--line)}.disk{display:none}.nav{white-space:nowrap;width:auto;padding:0 14px}
  main{padding:16px 14px calc(var(--barh,120px) + 24px)}.grid{grid-template-columns:repeat(2,1fr);gap:10px}
@@ -96,7 +96,7 @@ pre{font-family:var(--mono)!important;background:var(--sunken)!important;color:v
  .foot{flex-wrap:wrap;gap:8px;padding:12px 14px calc(12px + env(safe-area-inset-bottom))}.foot p{flex:1 1 100%}.foot .btn{flex:1 1 calc(50% - 4px);min-height:44px}.foot .primary{flex:1 1 100%;order:3;min-height:48px;font-size:16px}
  .btn,.filter,.nav,.tab{min-height:44px}.nav{flex:none}.field{min-height:44px;font-size:16px}.hact .btn{flex:1 1 auto}
  .bar.sbar p{flex:1 1 0}.bar.sbar .primary{flex:0 0 auto;order:0;min-width:132px;min-height:48px}
- .rrow{padding:10px 2px}.chk{min-height:44px}.search{height:44px}.search input{min-height:44px;font-size:16px}.inline>select.field{flex:1 1 100%}
+ .rrow{padding:10px 2px}.chk{min-height:44px}.search{height:auto;min-height:46px}.search input{min-height:0;align-self:stretch;font-size:16px}.inline>select.field{flex:1 1 100%}
  .toast{left:12px;right:12px;transform:none;justify-content:space-between}.actions .btn{min-height:44px;flex:1}.box{padding:18px}
  .modal{place-items:end stretch;padding:0}.box{border-radius:var(--r3) var(--r3) 0 0}
 }

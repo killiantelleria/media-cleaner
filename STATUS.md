@@ -77,6 +77,16 @@ Stub caveat: the kNAS tokens, kbar and knas.js are my stand-ins (a plain black 8
 - No test: prefs=draft before load, the older-response guard (request counter), dead `saved` branch in send(), dead aside h5 css, reqData -> boolean `reqLoaded`.
 - Scope answers applied: "Save space" label restored; test regex now ^Save$|^Saving.
 
+## Fix round 2 (re-review of b183882), test commit 1678813 before the fix commit
+- Retry then leave while Seerr is slow: `retryRequests` only re-renders when still on Requests; `renderRequests` also returns at once if the tab is not Requests. Header writes stay BEFORE the fetch guard on purpose (entering the page must show its title while Seerr answers; the stale write came only from the unconditional call).
+  RED: python tests/test_ui.py -> exit 1: t_fix_slow_retry AssertionError ('Requests', 'Seerr requests that failed, and when they are sent again.')
+  GREEN: -> exit 0 (ok t_fix_slow_retry)
+- Bar said "Saving..." until /api/all returned: `saveBar()` now runs right after the state is cleared.
+  RED: -> exit 1: t_fix_save_pending TimeoutError Page.wait_for_selector: Timeout 1500ms exceeded
+  GREEN: -> exit 0 (ok t_fix_save_pending)
+- Unparseable date shows nothing (no ", +2026-bad"); +hh:mm case added. RED: t_fix_time AssertionError (row text contained "2026-bad"). GREEN: ok t_fix_time.
+- Small: dead code removed (readOnly&&false, 'largest' branch, unused i and gb), nav badge via textContent, search box 46 px box with a 44 px input (looked at: 390-after-fix2-tv.png), stray no-op and loose assertion dropped from the tests.
+
 ## Real-app smoke (scratch-MCB-1/smoke.py, app.py from this worktree on 8792, fake files, stopped afterwards)
 Menu without Requests (Seerr not set), 1 show poster, clean moved 2 files to Junk, Junk restore put them back, Organise opened, ticking Extras and Save wrote `settings.json` low.extra true, About with the old backend says "Version unknown" (no `version` yet), Seerr retry tab says to add Seerr first, no page errors. Joining parts, Plex and Seerr were not exercised against anything real.
 

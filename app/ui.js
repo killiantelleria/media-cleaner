@@ -29,7 +29,7 @@ function go(t){
  if(t==='organise')splitPlan=null; if(t==='settings'&&tab!=='settings'){draft=null;dirty=false;connDraft={}} if(t==='requests')reqLoaded=false; tab=t;cat=null;closeDrawer();picked.clear(); if(t==='tv'||t==='movies')pickSafe(); render()}
 function renderNav(){
  $('nav').innerHTML='';
- const item=(k,label,icon,count,badge)=>{const b=h('button',{className:'nav'+(tab===k?' on':''),onclick:()=>go(k)}); b.innerHTML=svg(icon)+'<span>'+label+'</span>'+(count!=null?'<small'+(badge?' class="badge"':'')+'>'+count+'</small>':''); $('nav').append(b)};
+ const item=(k,label,icon,count,badge)=>{const b=h('button',{className:'nav'+(tab===k?' on':''),onclick:()=>go(k)}); b.innerHTML=svg(icon)+'<span>'+label+'</span>'; if(count!=null)b.append(h('small',{className:badge?'badge':'',textContent:count})); $('nav').append(b)};
  [['tv','TV shows'],['movies','Movies'],['junk','Junk']].forEach(([k,t])=>item(k,t,k,files.filter(f=>k==='junk'?f.junked:(!f.junked&&f.lib===k)).length));
  item('organise','Organise','movies');
  if(seerrInfo.set)item('requests','Requests','req',seerrInfo.failed>0?seerrInfo.failed:null,true);
@@ -76,8 +76,8 @@ function dupRows(sect,items){
   sect.append(h('div',{className:'hint'},h('button',{className:'btn',textContent:'Suggest what to remove, for every pair',onclick:()=>{items.filter(f=>!f.best).forEach(f=>picked.add(f.id)); render()}}),h('small',{textContent:'  keeps the copy that '+how+'. Change this in Settings.'})));
   [...byKey].sort((a,b)=>a[0].localeCompare(b[0],undefined,{numeric:true})).forEach(([key,l])=>{
     l.sort((a,b)=>(b.best-a.best)||(b.size-a.size));
-    sect.append(h('div',{className:'hint'},h('b',{textContent:key+' - '+l.length+' copies  '}),h('button',{className:'btn',textContent:'suggest',onclick:()=>{l.filter(f=>!f.best).forEach(f=>picked.add(f.id)); render()}}),' ',h('button',{className:'btn',textContent:'Keep all '+l.length+', never show again',title:'For alternative endings, director cuts and the like: these copies stop appearing in the lists',disabled:readOnly&&false,onclick:()=>ignoreFiles(l)})));
-    l.forEach((f,i)=>{const c=check([f],'Tick '+f.name); sect.append(h('label',{className:'row'+(picked.has(f.id)?' sel':'')},c,h('span',{textContent:f.name}),h('small',{textContent:(f.best?'suggested to keep, ':'')+sz(f.size)})))})})}
+    sect.append(h('div',{className:'hint'},h('b',{textContent:key+' - '+l.length+' copies  '}),h('button',{className:'btn',textContent:'suggest',onclick:()=>{l.filter(f=>!f.best).forEach(f=>picked.add(f.id)); render()}}),' ',h('button',{className:'btn',textContent:'Keep all '+l.length+', never show again',title:'For alternative endings, director cuts and the like: these copies stop appearing in the lists',onclick:()=>ignoreFiles(l)})));
+    l.forEach(f=>{const c=check([f],'Tick '+f.name); sect.append(h('label',{className:'row'+(picked.has(f.id)?' sel':'')},c,h('span',{textContent:f.name}),h('small',{textContent:(f.best?'suggested to keep, ':'')+sz(f.size)})))})})}
 function renderDrawer(){
  const d=$('drawer'); const list=shown().filter(f=>f.group===openGroup);
  if(!openGroup||!list.length){d.classList.remove('show');$('scrim').classList.remove('show');openGroup=null;return}
@@ -87,7 +87,7 @@ function renderDrawer(){
  const body=h('div',{className:'body'});
  Object.entries(CATS).forEach(([k,[label,ok]])=>{const items=list.filter(f=>f.cat===k); if(!items.length)return;
   const sect=h('section',{className:'sect'},h('h3',{},check(items,'Tick all '+label),label,h('small',{textContent:items.length+', '+sz(total(items))})));
-  if(k==='dup')dupRows(sect,items); else items.sort((a,b)=>b.size-a.size).forEach((f,i)=>{const c=check([f],'Tick '+f.name); const row=h('label',{className:'row'+(picked.has(f.id)?' sel':'')},c,h('span',{textContent:f.name}),h('small',{textContent:(k==='dup'&&i===0?'largest, ':'')+sz(f.size)})); sect.append(row)});
+  if(k==='dup')dupRows(sect,items); else items.sort((a,b)=>b.size-a.size).forEach(f=>{const c=check([f],'Tick '+f.name); const row=h('label',{className:'row'+(picked.has(f.id)?' sel':'')},c,h('span',{textContent:f.name}),h('small',{textContent:sz(f.size)})); sect.append(row)});
   if(k==='dup')sect.append(h('p',{className:'hint',textContent:'Tick the copy you want to remove, or use "Keep all, never show again" when each copy is wanted (alternative ending, director cut). You can undo it from the message that appears.'}));
   if(k==='parts'){const jb=h('button',{className:'btn primary',textContent:'Join these '+items.length+' parts into one file',disabled:readOnly,onclick:()=>joinParts(items)}); sect.append(h('div',{className:'hint'},jb),h('p',{className:'hint',textContent:'Joins without re-encoding, checks the length, then moves the parts to Junk. Takes a few minutes for a big film.'}))}
   else if(!ok&&k!=='dup')sect.append(h('p',{className:'hint',textContent:'Not ticked for you: you may want to keep these.'}));
@@ -168,7 +168,7 @@ async function saveAll(){
  }catch(e){errs.push('That did not work: '+e.message)}
  saving=false;
  if(errs.length){toast((did.length?'Settings saved, connections not: ':'')+errs[0]); saveBar(); return}
- toast('Saved: '+did.join(' and ')); draft=null; dirty=false; connDraft={};
+ toast('Saved: '+did.join(' and ')); draft=null; dirty=false; connDraft={}; saveBar();   // say All saved now: /api/all can be slow
  try{await load(true)}catch(e){render()}}
 function connButtons(){
  const post=async(what,body)=>{try{return await api(what,body)}catch(e){return {errors:['That did not work: '+e.message]}}};
@@ -261,12 +261,13 @@ async function joinParts(items){
   const tick=async()=>{const js=await (await fetch('api/jobs')).json(); const j=js[js.length-1];
     if(j.status==='running'){toast('Joining... '+j.progress+'%'); setTimeout(tick,3000)} else {toast(j.msg); load()}}; tick()}
 const REL=(s)=>{const t=new Date(/(Z|[+-]\d\d:?\d\d)$/i.test(String(s))?s:s+'Z').getTime();   // Seerr's time is UTC; a string with no zone is read as UTC too
- if(!t)return s||''; const m=Math.floor((Date.now()-t)/60000); return m<1?'just now':m<60?m+' min ago':m<1440?Math.floor(m/60)+' h ago':Math.floor(m/1440)+(m<2880?' day ago':' days ago')};
+ if(!t)return ''; const m=Math.floor((Date.now()-t)/60000); return m<1?'just now':m<60?m+' min ago':m<1440?Math.floor(m/60)+' h ago':Math.floor(m/1440)+(m<2880?' day ago':' days ago')};
 async function retryRequests(id){
  document.querySelectorAll('#content .rrow button,#hact button').forEach(b=>b.disabled=true);
- let r; try{r=await api('seerr-retry',id==null?{}:{id})}catch(e){toast('That did not work: '+e.message); return renderRequests(true)}
- toast(r.errors.length?r.errors[0]:'Sent again: '+r.done+'. Still failed: '+r.stillFailed); renderRequests(true)}
+ let r; try{r=await api('seerr-retry',id==null?{}:{id})}catch(e){toast('That did not work: '+e.message); return tab==='requests'?renderRequests(true):undefined}
+ toast(r.errors.length?r.errors[0]:'Sent again: '+r.done+'. Still failed: '+r.stillFailed); if(tab==='requests')renderRequests(true)}
 async function renderRequests(quiet){
+ if(tab!=='requests')return;   // never write a header for a page the owner already left
  $('title').textContent='Requests'+(readOnly?' (preview, nothing can change)':''); $('sub').textContent='Seerr requests that failed, and when they are sent again.'; $('filters').replaceChildren();
  const all=h('button',{className:'btn primary',textContent:'Retry all',disabled:true,onclick:()=>retryRequests(null)}); actions(all);
  if(!quiet)$('content').innerHTML='<div class="empty"><b>Asking Seerr</b>This can take a few seconds.</div>';
@@ -278,7 +279,7 @@ async function renderRequests(quiet){
  if(!d.set)p.append(h('div',{className:'empty'},h('b',{textContent:'Seerr is not connected'}),'Add the Seerr address and key under Connections.'));
  else if(d.error)p.append(h('div',{className:'empty alert'},h('b',{textContent:'Seerr returned an error'}),d.error));
  else if(!d.failed.length)p.append(h('div',{className:'empty'},h('b',{textContent:'Nothing failed'}),'Every request Seerr knows about went through.'));
- else d.failed.forEach(f=>p.append(h('div',{className:'rrow'},h('div',{},h('b',{textContent:f.title+(f.year?' ('+f.year+')':'')}),h('span',{className:'tag',textContent:f.type==='tv'?'TV':'Movie'}),h('small',{textContent:'Requested by '+(f.requestedBy||'someone')+', '+REL(f.created)})),
+ else d.failed.forEach(f=>p.append(h('div',{className:'rrow'},h('div',{},h('b',{textContent:f.title+(f.year?' ('+f.year+')':'')}),h('span',{className:'tag',textContent:f.type==='tv'?'TV':'Movie'}),h('small',{textContent:'Requested by '+(f.requestedBy||'someone')+(REL(f.created)?', '+REL(f.created):'')})),
   h('button',{className:'btn',textContent:'Retry',ariaLabel:'Retry '+f.title,disabled:readOnly,onclick:()=>retryRequests(f.id)}))));
  p.append(h('h3',{textContent:'Next run'}),h('p',{className:'sub',textContent:d.next?'Next automatic retry: '+d.next+'.':d.set?'Automatic retry is off.':'Not connected, so nothing is retried.'}),
   h('div',{className:'inline'},h('button',{className:'btn',textContent:'Retry schedule',onclick:()=>{sTab=d.set?'seerr':'connections'; go('settings')}})));
@@ -296,7 +297,7 @@ async function renderOrganise(){
     h('button',{className:'btn',textContent:'Undo the last move',disabled:readOnly,onclick:async()=>{const r=await (await fetch('api/split-undo',{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:'{}'})).json(); splitPlan=null; await load(); toast(r.errors.length?r.errors[0]:r.done+' files put back'); go('organise')}})));
   if(!items.length){p.append(h('div',{className:'empty'},h('b',{textContent:'Every film already has its own folder'}),document.createTextNode('Nothing to organise.')))}
   else{
-    const sel=items.filter(i=>splitSel.has(i.id)); const gb=m=>sz(m);
+    const sel=items.filter(i=>splitSel.has(i.id));
     p.append(h('p',{className:'sub',textContent:items.length+' films in '+new Set(items.map(i=>i.collection)).size+' folders. Plex: watched marks are kept per file, so check them after (keep "Empty trash" off in Plex until you have).'}));
     const go2=h('button',{className:'btn primary',textContent:'Move '+sel.length+' films into their own folders',disabled:readOnly||!sel.length,onclick:async()=>{
       if(!confirm('Move '+sel.length+' films? Nothing is overwritten and you can undo it.'))return;
