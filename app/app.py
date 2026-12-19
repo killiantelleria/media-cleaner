@@ -6,6 +6,7 @@ instant, restorable). Only "Delete for good" erases, and only inside JUNK.
 Standard library only.
 """
 import datetime, gzip, logging, logging.handlers, traceback, hashlib, hmac, json, os, re, shutil, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DATA = os.path.realpath(os.environ.get("DATA_DIR", "/data"))
@@ -26,6 +27,8 @@ UI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html")
 # publishes no port, so nothing else can reach it. Empty TRUSTED_GATE = every request is refused.
 TRUSTED_GATE = {x.strip() for x in os.environ.get("TRUSTED_GATE", "").split(",") if x.strip()}
 PORT = int(os.environ.get("PORT", "8787"))
+VERSION_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")   # committed: "1.1.0"
+BUILD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "BUILD")       # written by the deploy step, never committed: "<sha> <YYYY-MM-DD HH:MM>"
 
 VIDEO = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".mpg", ".m2ts", ".iso"}
 SUBS = {".srt", ".sub", ".idx", ".ass", ".ssa", ".smi", ".vtt"}
@@ -311,11 +314,11 @@ def scheduler():
 RETRY_LOCK = threading.Lock()
 
 
-def seerr_api(method, path, url=None, key=None):
+def seerr_api(method, path, url=None, key=None, timeout=90):
     request = urllib.request.Request((url or secret("seerrUrl")) + "/api/v1" + path, method=method, data=b"{}" if method == "POST" else None,
                                      headers={"X-Api-Key": key or secret("seerrKey"), "Accept": "application/json",
                                               "Content-Type": "application/json", "User-Agent": "media-cleaner/1.0"})
-    with urllib.request.urlopen(request, timeout=90) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read(5 * MB) or b"{}")
 
 
@@ -361,8 +364,8 @@ def seerr_failed():
     return seerr_api("GET", "/request?filter=failed&take=50&sort=added").get("results", [])
 
 
-def retry_failed(how):
-    """Ask Seerr to send each FAILED request again. It never creates, approves, declines or deletes anything."""
+def retry_failed(how, only=None):
+    """Ask Seerr to send each FAILED request again (or only request `only`). It never creates, approves, declines or deletes anything."""
     entry = {"when": datetime.datetime.now().strftime("%d %b %Y %H:%M"), "how": how, "found": 0, "retried": 0, "stillFailed": 0, "note": ""}
     if not (secret("seerrUrl") and secret("seerrKey")):
         entry["note"] = "Seerr is not set up (Settings > Connections)"
@@ -375,6 +378,12 @@ def retry_failed(how):
         return entry
     try:
         failed = seerr_failed()
+        if only is not None:
+            failed = [r for r in failed if r.get("id") == only]
+            if not failed:
+                entry["note"] = "That request is not in the failed list"
+                return entry
+            entry["how"] = "%s (request #%d)" % (how, only)
         entry["found"] = len(failed)
         problems = []
         for r in failed:
@@ -393,8 +402,94 @@ def retry_failed(how):
         log.warning("seerr retry: %s", e)
     finally:
         RETRY_LOCK.release()
+        SEERR_COUNT.clear()
     write_json("seerr-retry.json", [entry] + read_json("seerr-retry.json", [])[:19])
     return entry
+
+
+# --- the failed requests, for the Requests page ---------------------------------------
+TITLES = {}        # (type, tmdb id) -> (when, title, year): a title never changes, kept 10 minutes
+SEERR_COUNT = {}   # {"url", "at", "value"}: how many requests are failed, kept 60 seconds
+
+
+def within(seconds, fn):
+    """Run fn() and give up after `seconds`: returns (done, value). A stuck Seerr must never hold a page."""
+    box = []
+    def run():
+        try:
+            box.append(fn())
+        except Exception as e:
+            box.append(e)
+    worker = threading.Thread(target=run, daemon=True); worker.start(); worker.join(seconds)
+    return (True, box[0]) if box and not isinstance(box[0], Exception) else (False, box[0] if box else None)
+
+
+def seerr_title(kind, tmdb, timeout):
+    """(title, year) of a movie or show from Seerr; "TMDB <id>" when it cannot be found."""
+    hit = TITLES.get((kind, tmdb))
+    if hit and time.time() - hit[0] < 600:
+        return hit[1], hit[2]
+    try:
+        info = seerr_api("GET", "/%s/%s" % ("tv" if kind == "tv" else "movie", int(tmdb)), timeout=timeout)
+        title = info.get("name" if kind == "tv" else "title") or ""
+        year = str(info.get("firstAirDate" if kind == "tv" else "releaseDate") or "")[:4]
+        if title:
+            TITLES[(kind, tmdb)] = (time.time(), title, year)
+            return title, year
+    except Exception as e:
+        log.info("seerr title lookup %s %s: %s", kind, tmdb, getattr(e, "reason", e))
+    return "TMDB %s" % tmdb, ""
+
+
+def seerr_requests_view():
+    """What the Requests page shows: failed requests (newest first), the last runs, the next run. Always an answer."""
+    plan = settings()["seerrRetry"]
+    is_set = bool(secret("seerrUrl") and secret("seerrKey"))
+    view = {"set": is_set, "on": plan["on"], "failed": [], "error": "", "history": read_json("seerr-retry.json", [])[:20],
+            "next": next_run({"every": "daily", "day": 0, "time": plan["time"]}, datetime.datetime.now()).strftime("%a %d %b, %H:%M") if is_set and plan["on"] else ""}
+    if not is_set:
+        return view
+    deadline = time.time() + 8
+    try:
+        rows = seerr_api("GET", "/request?filter=failed&take=50&sort=added", timeout=5).get("results", [])
+    except urllib.error.HTTPError as e:
+        view["error"] = "Seerr refused the key (%s)" % e.code if e.code in (401, 403) else "Seerr answered with an error (%s)" % e.code
+        return view
+    except Exception as e:
+        view["error"] = "Seerr did not answer: %s" % getattr(e, "reason", e)
+        return view
+    rows = sorted(rows, key=lambda r: (str(r.get("createdAt") or ""), r.get("id") or 0), reverse=True)[:50]
+    kinds = [("tv" if (r.get("type") or (r.get("media") or {}).get("mediaType")) == "tv" else "movie", (r.get("media") or {}).get("tmdbId")) for r in rows]
+    titles = {}
+    pool = ThreadPoolExecutor(8)
+    try:
+        futures = {k: pool.submit(seerr_title, k[0], k[1], 4) for k in set(kinds) if k[1] is not None}
+        for k, f in futures.items():
+            try:
+                titles[k] = f.result(timeout=max(0.1, deadline - time.time()))
+            except Exception:
+                pass
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    for r, k in zip(rows, kinds):
+        who = r.get("requestedBy") or {}
+        title, year = titles.get(k) or ("TMDB %s" % k[1] if k[1] is not None else "Request %s" % r.get("id"), "")
+        view["failed"].append({"id": r.get("id"), "title": title, "year": year, "type": k[0], "created": str(r.get("createdAt") or "")[:16],
+                               "requestedBy": who.get("displayName") or who.get("username") or who.get("plexUsername") or ""})
+    return view
+
+
+def seerr_failed_count():
+    """How many requests Seerr marks failed, kept 60 s; None when Seerr is not set up or does not answer within 3 s."""
+    url = secret("seerrUrl")
+    if not (url and secret("seerrKey")):
+        return None
+    hit = SEERR_COUNT
+    if hit.get("url") == url and time.time() - hit.get("at", 0) < 60:
+        return hit["value"]
+    done, rows = within(3, lambda: seerr_api("GET", "/request?filter=failed&take=50", timeout=3).get("results", []))
+    SEERR_COUNT.update(url=url, at=time.time(), value=len(rows) if done else None)
+    return SEERR_COUNT["value"]
 
 
 def seerr_scheduler():
@@ -606,6 +701,17 @@ def ignore(library, paths, undo=False):
     return {"done": len(gone), "errors": [] if len(gone) == len(paths) else ["%d not found" % (len(paths) - len(gone))]}
 
 
+def version_info():
+    def line(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return f.readline().strip()
+        except OSError:
+            return ""
+    build, _, deployed = line(BUILD_FILE).partition(" ")
+    return {"number": line(VERSION_FILE), "build": build, "deployed": deployed.strip()}
+
+
 def everything():
     disk = shutil.disk_usage(DATA)
     began = time.time()
@@ -614,7 +720,9 @@ def everything():
             "settings": settings(), "runs": read_json("runs.json", [])[:5],
             "plex": {"set": bool(secret("plexUrl") and secret("plexToken"))}, "conn": connections(),
             "seerr": {"set": bool(secret("seerrUrl") and secret("seerrKey")), "last": (read_json("seerr-retry.json", [])[:1] or [None])[0],
-                      "next": next_run({"every": "daily", "day": 0, "time": settings()["seerrRetry"]["time"]}, datetime.datetime.now()).strftime("%a %d %b, %H:%M") if settings()["seerrRetry"]["on"] else ""},
+                      "next": next_run({"every": "daily", "day": 0, "time": settings()["seerrRetry"]["time"]}, datetime.datetime.now()).strftime("%a %d %b, %H:%M") if settings()["seerrRetry"]["on"] else "",
+                      "failed": seerr_failed_count()},
+            "version": version_info(),
             "ignored": [dict(v, path=k) for k, v in sorted(read_json("ignored.json", {}).items())],
             "next": next_run(settings()["schedule"], datetime.datetime.now()).strftime("%a %d %b, %H:%M") if settings()["schedule"]["on"] else ""}
     log.info("scan: tv %d, movies %d, junk %d files in %.1f s", len(data["tv"]), len(data["movies"]), len(data["junk"]), time.time() - began)
@@ -1121,6 +1229,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/log":
             n = int(dict(urllib.parse.parse_qsl(url.query)).get("lines", "200") or 200)
             return self.reply(200, read_log(max(10, min(n, 5000))), "text/plain")
+        if url.path == "/api/seerr-requests":
+            return self.reply(200, json.dumps(seerr_requests_view()))
         if url.path == "/api/jobs":
             return self.reply(200, json.dumps(list(JOBS.values())[-5:]))
         if url.path == "/api/all":
@@ -1189,7 +1299,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/plex-test":
             return self.reply(200, json.dumps(test_plex(body)))
         if self.path == "/api/seerr-retry":
-            entry = retry_failed("run now")
+            only = body.get("id")
+            if only is not None:
+                try:
+                    only = int(only)
+                except (TypeError, ValueError):
+                    return self.reply(200, json.dumps({"done": 0, "stillFailed": 0, "errors": ["That request is not in the failed list"]}))
+            entry = retry_failed("run now", only)
             return self.reply(200, json.dumps({"done": entry["retried"], "stillFailed": entry["stillFailed"], "errors": [entry["note"]] if entry["note"] else []}))
         if self.path == "/api/plex-scan":
             return self.reply(200, json.dumps(plex_scan(None, settings()["plexTrash"])))

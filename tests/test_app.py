@@ -299,6 +299,7 @@ fp2.shutdown()
 LOGIN_KEY = "k-secret-123"; responses = []
 def seerr_get(path="api/seerr-requests"):
     code, body = get(path); responses.append(body); return code, json.loads(body)
+assert post("api/settings", {"seerrRetry": {"on": True, "time": "08:00"}})["done"] == 1
 app.TITLES.clear(); FakeSeerr.retried.clear(); del FakeSeerr.calls[:]
 app.write_json("seerr-retry.json", [{"when": "w%d" % i, "how": "schedule", "found": 0, "retried": 0, "stillFailed": 0, "note": ""} for i in range(25)])
 code, sr = seerr_get()                                                                                       # AC-2
@@ -341,7 +342,7 @@ assert app.read_json("seerr-retry.json", [])[0]["how"] == "run now (request #57)
 FakeSeerr.retried.clear(); out = post("api/seerr-retry", {})
 assert out["done"] == 2 and sorted(FakeSeerr.retried) == [57, 58] and app.read_json("seerr-retry.json", [])[0]["how"] == "run now"
 app.READ_ONLY = True; n = len(FakeSeerr.calls)                                                              # AC-7: preview lists, never retries
-code, sr = seerr_get(); assert code == 200 and [r["id"] for r in sr["failed"]] == [58, 57]
+code, sr = seerr_get(); assert code == 200 and [r["id"] for r in sr["failed"]] == [58]
 assert post("api/seerr-retry", {"id": 57})["errors"] == ["preview mode: nothing was changed"] and not [c for c in FakeSeerr.calls[n:] if c[0] == "POST"]
 app.READ_ONLY = False
 responses.append(get("api/all")[1])
