@@ -6,7 +6,7 @@ instant, restorable). Only "Delete for good" erases, and only inside JUNK.
 Standard library only.
 """
 import datetime, gzip, logging, logging.handlers, traceback, hashlib, hmac, json, os, re, shutil, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DATA = os.path.realpath(os.environ.get("DATA_DIR", "/data"))
@@ -181,6 +181,7 @@ def save_secrets(raw):
         json.dump(have, f)
     os.replace(path + ".tmp", path)
     os.chmod(path, 0o600)
+    SEERR_COUNT.clear()
     log.info("connection settings saved (%s)", ", ".join(sorted(have)) or "none")
     return {"done": 1, "errors": []}
 
@@ -361,7 +362,7 @@ def test_plex(body):
 
 
 def seerr_failed():
-    return seerr_api("GET", "/request?filter=failed&take=50&sort=added").get("results", [])
+    return [r for r in seerr_api("GET", "/request?filter=failed&take=50&sort=added").get("results", []) if isinstance(r, dict)]
 
 
 def retry_failed(how, only=None):
@@ -409,7 +410,7 @@ def retry_failed(how, only=None):
 
 # --- the failed requests, for the Requests page ---------------------------------------
 TITLES = {}        # (type, tmdb id) -> (when, title, year): a title never changes, kept 10 minutes
-SEERR_COUNT = {}   # {"url", "at", "value"}: how many requests are failed, kept 60 seconds
+SEERR_COUNT = {}   # {"v": (url, at, value)}, swapped by one assignment: how many requests are failed, kept 60 seconds
 
 
 def within(seconds, fn):
@@ -449,7 +450,6 @@ def seerr_requests_view():
             "next": next_run({"every": "daily", "day": 0, "time": plan["time"]}, datetime.datetime.now()).strftime("%a %d %b, %H:%M") if is_set and plan["on"] else ""}
     if not is_set:
         return view
-    deadline = time.time() + 8
     try:
         rows = seerr_api("GET", "/request?filter=failed&take=50&sort=added", timeout=5).get("results", [])
     except urllib.error.HTTPError as e:
@@ -458,23 +458,24 @@ def seerr_requests_view():
     except Exception as e:
         view["error"] = "Seerr did not answer: %s" % getattr(e, "reason", e)
         return view
+    deadline = time.time() + 8   # titles get 8 s from here, on top of the list call
+    rows = [r for r in rows if isinstance(r, dict)]
     rows = sorted(rows, key=lambda r: (str(r.get("createdAt") or ""), r.get("id") or 0), reverse=True)[:50]
     kinds = [("tv" if (r.get("type") or (r.get("media") or {}).get("mediaType")) == "tv" else "movie", (r.get("media") or {}).get("tmdbId")) for r in rows]
     titles = {}
     pool = ThreadPoolExecutor(8)
     try:
         futures = {k: pool.submit(seerr_title, k[0], k[1], 4) for k in set(kinds) if k[1] is not None}
+        wait(list(futures.values()), timeout=max(0, deadline - time.time()))
         for k, f in futures.items():
-            try:
-                titles[k] = f.result(timeout=max(0.1, deadline - time.time()))
-            except Exception:
-                pass
+            if f.done() and not f.exception():
+                titles[k] = f.result()
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
     for r, k in zip(rows, kinds):
         who = r.get("requestedBy") or {}
         title, year = titles.get(k) or ("TMDB %s" % k[1] if k[1] is not None else "Request %s" % r.get("id"), "")
-        view["failed"].append({"id": r.get("id"), "title": title, "year": year, "type": k[0], "created": str(r.get("createdAt") or "")[:16],
+        view["failed"].append({"id": r.get("id"), "title": title, "year": year, "type": k[0], "created": str(r.get("createdAt") or ""),
                                "requestedBy": who.get("displayName") or who.get("username") or who.get("plexUsername") or ""})
     return view
 
@@ -484,12 +485,17 @@ def seerr_failed_count():
     url = secret("seerrUrl")
     if not (url and secret("seerrKey")):
         return None
-    hit = SEERR_COUNT
-    if hit.get("url") == url and time.time() - hit.get("at", 0) < 60:
-        return hit["value"]
-    done, rows = within(3, lambda: seerr_api("GET", "/request?filter=failed&take=50", timeout=3).get("results", []))
-    SEERR_COUNT.update(url=url, at=time.time(), value=len(rows) if done else None)
-    return SEERR_COUNT["value"]
+    hit = SEERR_COUNT.get("v")   # one snapshot: a retry may clear the cache at any moment
+    if hit and hit[0] == url and time.time() - hit[1] < 60:
+        return hit[2]
+    def ask():
+        data = seerr_api("GET", "/request?filter=failed&take=50", timeout=3)
+        total = (data.get("pageInfo") or {}).get("results")
+        return total if isinstance(total, int) and not isinstance(total, bool) else len(data.get("results", []))
+    done, count = within(3, ask)
+    fresh = (url, time.time(), count if done else None)
+    SEERR_COUNT["v"] = fresh
+    return fresh[2]
 
 
 def seerr_scheduler():
@@ -1300,10 +1306,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps(test_plex(body)))
         if self.path == "/api/seerr-retry":
             only = body.get("id")
-            if only is not None:
-                try:
+            if "id" in body:
+                if isinstance(only, str) and only.isdigit():
                     only = int(only)
-                except (TypeError, ValueError):
+                if not isinstance(only, int) or isinstance(only, bool):
                     return self.reply(200, json.dumps({"done": 0, "stillFailed": 0, "errors": ["That request is not in the failed list"]}))
             entry = retry_failed("run now", only)
             return self.reply(200, json.dumps({"done": entry["retried"], "stillFailed": entry["stillFailed"], "errors": [entry["note"]] if entry["note"] else []}))

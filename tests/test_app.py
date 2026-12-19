@@ -306,8 +306,8 @@ app.TITLES.clear(); FakeSeerr.retried.clear(); del FakeSeerr.calls[:]
 app.write_json("seerr-retry.json", [{"when": "w%d" % i, "how": "schedule", "found": 0, "retried": 0, "stillFailed": 0, "note": ""} for i in range(25)])
 code, sr = seerr_get()                                                                                       # AC-2
 assert code == 200 and sr["set"] is True and sr["error"] == "" and [r["id"] for r in sr["failed"]] == [58, 57], sr   # newest first
-assert sr["failed"][0] == {"id": 58, "title": "Night Shift", "year": "2024", "type": "tv", "requestedBy": "anna", "created": "2026-12-19T10:00"}, sr["failed"][0]
-assert sr["failed"][1] == {"id": 57, "title": "Ray Gunn", "year": "2026", "type": "movie", "requestedBy": "killiantelleria", "created": "2026-12-17T19:34"}, sr["failed"][1]
+assert sr["failed"][0] == {"id": 58, "title": "Night Shift", "year": "2024", "type": "tv", "requestedBy": "anna", "created": "2026-12-19T10:00:00.000Z"}, sr["failed"][0]
+assert sr["failed"][1] == {"id": 57, "title": "Ray Gunn", "year": "2026", "type": "movie", "requestedBy": "killiantelleria", "created": "2026-12-17T19:34:10.000Z"}, sr["failed"][1]
 assert len(sr["history"]) == 20 and sr["history"][0]["when"] == "w0" and sr["next"]
 looked = lambda: [c for c in FakeSeerr.calls if re.match(r"^/api/v1/(movie|tv)/", c[1])]
 assert len(looked()) == 2
