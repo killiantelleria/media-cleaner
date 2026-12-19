@@ -234,7 +234,8 @@ assert app.junk_list() == [] and os.path.exists(os.path.join(d, show, "Show A S0
 class FakeSeerr(app.BaseHTTPRequestHandler):
     failed = [{"id": 57, "type": "movie", "createdAt": "2026-12-17T19:34:10.000Z", "requestedBy": {"displayName": "killiantelleria"}, "media": {"tmdbId": 1001, "mediaType": "movie"}},
               {"id": 58, "type": "tv", "createdAt": "2026-12-19T10:00:00.000Z", "requestedBy": {"username": "anna"}, "media": {"tmdbId": 2002, "mediaType": "tv"}}]
-    retried, calls, lookup_fail = [], [], set()
+    retried, calls, lookup_fail, hold, extra = [], [], set(), threading.Event(), {}
+    hold_lookups = False
     def log_message(self, *a): pass
     def _send(self, obj, code=200):
         body = json.dumps(obj).encode(); self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
@@ -243,10 +244,11 @@ class FakeSeerr(app.BaseHTTPRequestHandler):
         if self.headers.get("X-Api-Key") != "k-secret-123": return self._send({"message": "no"}, 403)
         if self.path.startswith("/api/v1/auth/me"): return self._send({"displayName": "tester"})
         m = re.match(r"^/api/v1/(movie|tv)/(\d+)$", self.path)
+        if m and FakeSeerr.hold_lookups: FakeSeerr.hold.wait(30)
         if m and int(m.group(2)) in FakeSeerr.lookup_fail: return self._send({"message": "boom"}, 500)
         if m and m.group(1) == "movie": return self._send({"title": "Ray Gunn", "releaseDate": "2026-03-05"})
         if m: return self._send({"name": "Night Shift", "firstAirDate": "2024-09-01"})
-        if "filter=failed" in self.path: return self._send({"results": [r for r in FakeSeerr.failed if r["id"] not in FakeSeerr.retried or r["id"] == 58]})
+        if "filter=failed" in self.path: return self._send(dict({"results": [r for r in FakeSeerr.failed if r["id"] not in FakeSeerr.retried or r["id"] == 58] + FakeSeerr.extra.get("rows", [])}, **FakeSeerr.extra.get("page", {})))
         self._send({}, 404)
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -345,6 +347,22 @@ app.READ_ONLY = True; n = len(FakeSeerr.calls)                                  
 code, sr = seerr_get(); assert code == 200 and [r["id"] for r in sr["failed"]] == [58]
 assert post("api/seerr-retry", {"id": 57})["errors"] == ["preview mode: nothing was changed"] and not [c for c in FakeSeerr.calls[n:] if c[0] == "POST"]
 app.READ_ONLY = False
+# fix round: lookups that hang, odd ids, odd rows, big counts, stale count after a key change
+FakeSeerr.hold.clear(); FakeSeerr.hold_lookups = True; app.TITLES.clear()
+FakeSeerr.extra = {"rows": [{"id": 100 + i, "type": "movie", "createdAt": "2026-12-01T00:00:00.000Z", "media": {"tmdbId": 5000 + i}} for i in range(49)]}
+t0 = time.time(); code, sr = seerr_get(); took = time.time() - t0
+assert code == 200 and took < 10 and len(sr["failed"]) == 50 and all(r["title"].startswith("TMDB ") for r in sr["failed"]) and sr["error"] == "", (took, sr["failed"][:2])
+FakeSeerr.extra = {}
+FakeSeerr.hold_lookups = False; FakeSeerr.hold.set(); app.TITLES.clear()
+for bad in (None, True, [], "x", 1.5):
+    out = post("api/seerr-retry", {"id": bad}); assert out["errors"] == ["That request is not in the failed list"] and out["done"] == 0, (bad, out)
+assert not [c for c in FakeSeerr.calls if c[0] == "POST"][len(posts()):]
+FakeSeerr.extra = {"rows": ["junk", 5, None], "page": {"pageInfo": {"results": 137}}}
+code, sr = seerr_get(); assert code == 200 and [r["id"] for r in sr["failed"]] == [58], sr
+app.SEERR_COUNT.clear(); assert json.loads(get("api/all")[1])["seerr"]["failed"] == 137
+FakeSeerr.extra = {}
+app.SEERR_COUNT["v"] = (base, time.time(), 99); assert post("api/secrets", {"seerrKey": LOGIN_KEY})["done"] == 1 and "v" not in app.SEERR_COUNT
+assert json.loads(get("api/all")[1])["seerr"]["failed"] == 1
 responses.append(get("api/all")[1])
 assert all(LOGIN_KEY.encode() not in r and b"wrong-key" not in r for r in responses), "no key in any response"
 assert LOGIN_KEY not in app.read_log(5000) and "wrong-key" not in app.read_log(5000), "no key in the log"
