@@ -175,7 +175,7 @@ class FakePlex(_hs.BaseHTTPRequestHandler):
         body = b'{"MediaContainer": {"Directory": [{"key": "1", "type": "movie"}, {"key": "2", "type": "show"}, {"key": "3", "type": "photo"}]}}'
         self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 fp = _hs.ThreadingHTTPServer(("127.0.0.1", 0), FakePlex); threading.Thread(target=fp.serve_forever, daemon=True).start()
-app.PLEX_URL, app.PLEX_TOKEN = "http://127.0.0.1:%d" % fp.server_port, "secret"
+os.environ["PLEX_URL"], os.environ["PLEX_TOKEN"] = "http://127.0.0.1:%d" % fp.server_port, "secret"
 assert app.plex_scan("movies") == {"done": 1, "errors": []} and ("/library/sections/1/refresh", "secret") in seen and not any("/2/" in p for p, _ in seen)
 assert app.plex_scan(None)["done"] == 2 and all("secret" not in p for p, _ in seen), "token only in the header"
 os.makedirs(os.path.join(app.DATA, app.LIBRARIES["movies"]), exist_ok=True)
@@ -186,8 +186,8 @@ for _ in range(60):
     time.sleep(0.5)
 assert ("/library/sections/1/emptyTrash", "secret") in seen, "trash emptied after the rescan"
 assert app.settings()["plexTrash"] is True
-app.PLEX_URL = "http://127.0.0.1:1"; assert app.plex_scan("tv")["errors"]
-app.PLEX_URL = app.PLEX_TOKEN = ""; assert app.plex_scan()["errors"] and app.settings()["plexAuto"] is True
+os.environ["PLEX_URL"] = "http://127.0.0.1:1"; assert app.plex_scan("tv")["errors"]
+os.environ["PLEX_URL"] = os.environ["PLEX_TOKEN"] = ""; assert app.plex_scan()["errors"] and app.settings()["plexAuto"] is True
 fp.shutdown()
 # logs: actions are written to a rotating file and can be read back
 app.setup_logging()
@@ -220,7 +220,7 @@ assert get("ui.js")[0] == 200 and get("ui.css")[0] == 200
 app.TRUSTED_GATE = {"10.9.9.9"}                       # a forged Remote-User from any other address is refused
 assert get("")[0] == 401 and get("api/delete", data=b"{}", extra={"X-Cleaner": "1"})[0] == 401 and app.junk_list()
 app.TRUSTED_GATE = {"127.0.0.1"}
-code, body = get("api/all"); assert code == 200 and set(json.loads(body)) == {"tv", "movies", "junk", "disk", "readOnly", "settings", "runs", "next", "ignored", "plex"}
+code, body = get("api/all"); assert code == 200 and set(json.loads(body)) == {"tv", "movies", "junk", "disk", "readOnly", "settings", "runs", "next", "ignored", "plex", "conn", "seerr"}
 assert get(a["poster"])[0] == 200 and get("poster/../app.py")[0] == 404
 assert get("api/delete", data=b"{}")[0] == 403
 app.READ_ONLY = True
@@ -230,4 +230,58 @@ left = len(app.junk_list())
 assert get("api/settings", data=b'{"purgeDays": 7}', extra={"X-Cleaner": "1"})[0] == 200 and app.settings()["purgeDays"] == 7
 assert json.loads(get("api/delete", data=b"{}", extra={"X-Cleaner": "1"})[1])["done"] == left
 assert app.junk_list() == [] and os.path.exists(os.path.join(d, show, "Show A S01E01.mkv"))
+# --- connections typed in Settings, and the daily Seerr retry (a fake Seerr on a thread) -------------------------
+class FakeSeerr(app.BaseHTTPRequestHandler):
+    failed, retried, calls = [{"id": 57}, {"id": 58}], [], []
+    def log_message(self, *a): pass
+    def _send(self, obj, code=200):
+        body = json.dumps(obj).encode(); self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        FakeSeerr.calls.append(("GET", self.path, self.headers.get("X-Api-Key")))
+        if self.headers.get("X-Api-Key") != "k-secret-123": return self._send({"message": "no"}, 403)
+        if self.path.startswith("/api/v1/auth/me"): return self._send({"displayName": "tester"})
+        if "filter=failed" in self.path: return self._send({"results": [r for r in FakeSeerr.failed if r["id"] not in FakeSeerr.retried or r["id"] == 58]})
+        self._send({}, 404)
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        FakeSeerr.calls.append(("POST", self.path, self.headers.get("X-Api-Key")))
+        FakeSeerr.retried.append(int(self.path.split("/")[-2])); self._send({})
+fs = app.ThreadingHTTPServer(("127.0.0.1", 0), FakeSeerr); threading.Thread(target=fs.serve_forever, daemon=True).start()
+base = "http://127.0.0.1:%d" % fs.server_port
+assert app.retry_failed("test")["note"].startswith("Seerr is not set up")                       # nothing configured: nothing happens
+assert app.save_secrets({"seerrUrl": "not a url"})["errors"] and app.save_secrets({"seerrKey": "has space"})["errors"]
+post = lambda path, obj: json.loads(get(path, data=json.dumps(obj).encode(), extra={"X-Cleaner": "1"})[1])
+assert post("api/secrets", {"seerrUrl": base + "/", "seerrKey": "k-secret-123", "plexUrl": "http://p:1"})["done"] == 1
+assert os.name == "nt" or oct(os.stat(os.path.join(app.CONFIG, "secrets.json")).st_mode & 0o777) == "0o600"   # permission bits exist on Linux only
+assert app.secret("seerrUrl") == base and app.secret("seerrKey") == "k-secret-123"
+page = get("api/all")[1].decode(); assert "k-secret-123" not in page and json.loads(page)["conn"]["seerrSet"] is True
+assert "k-secret-123" not in open(os.path.join(app.CONFIG, "settings.json"), encoding="utf-8").read() if os.path.exists(os.path.join(app.CONFIG, "settings.json")) else True
+assert post("api/secrets", {"seerrKey": ""})["done"] == 1 and app.secret("seerrKey") == "k-secret-123"   # blank = keep
+assert post("api/seerr-test", {})["who"] == "tester" and post("api/seerr-test", {})["failed"] == 2
+e = app.retry_failed("test")
+assert (e["found"], e["retried"]) == (2, 2) and sorted(FakeSeerr.retried) == [57, 58] and e["stillFailed"] == 1, e
+assert {c[0] for c in FakeSeerr.calls} == {"GET", "POST"} and all(c[1].startswith("/api/v1/") for c in FakeSeerr.calls)   # only reads and retries: no create, approve or delete
+assert app.read_json("seerr-retry.json", [])[0]["retried"] == 2
+app.READ_ONLY = True; n = len(FakeSeerr.calls)
+assert app.retry_failed("test")["note"].startswith("preview mode") and len(FakeSeerr.calls) == n
+app.READ_ONLY = False
+assert post("api/settings", {"seerrRetry": {"on": False, "time": "09:30"}})["done"] == 1 and app.settings()["seerrRetry"] == {"on": False, "time": "09:30"}
+assert app.settings()["plexAuto"] is True and app.clean_settings({})["seerrRetry"] == {"on": True, "time": "08:00"}
+# test a connection with what is typed in the boxes, before saving (blank key = the saved one)
+assert post("api/secrets", {"seerrUrl": base, "seerrKey": "k-secret-123"})["done"] == 1
+assert post("api/seerr-test", {"seerrUrl": base, "seerrKey": "wrong"})["errors"] and post("api/seerr-test", {"seerrUrl": base, "seerrKey": ""})["who"] == "tester"
+assert post("api/seerr-test", {"seerrUrl": "nonsense"})["errors"] and post("api/seerr-test", {"seerrUrl": "http://127.0.0.1:1"})["errors"]
+class FakePlex(app.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        ok = self.headers.get("X-Plex-Token") == "plex-secret"
+        body = json.dumps({"MediaContainer": {"Directory": [{"key": "1"}, {"key": "2"}]}} if ok else {}).encode()
+        self.send_response(200 if ok else 401); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+fp2 = app.ThreadingHTTPServer(("127.0.0.1", 0), FakePlex); threading.Thread(target=fp2.serve_forever, daemon=True).start()
+pb = "http://127.0.0.1:%d" % fp2.server_port
+assert post("api/plex-test", {"plexUrl": pb, "plexToken": "plex-secret"})["libraries"] == 2 and post("api/plex-test", {"plexUrl": pb, "plexToken": "nope"})["errors"]
+assert post("api/plex-test", {"plexUrl": pb, "plexToken": ""})["errors"]          # nothing saved for Plex yet, so a blank token is an error
+fp2.shutdown()
+assert post("api/secrets", {"clear": ["seerrKey"]})["done"] == 1 and app.secret("seerrKey") == ""
+fs.shutdown()
 srv.shutdown(); print("ALL TESTS PASSED")

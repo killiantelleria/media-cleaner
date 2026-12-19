@@ -13,10 +13,10 @@ JUNK = os.path.join(DATA, "_junk")
 LIBRARIES = {"tv": os.environ.get("TV_DIR", "media/tv"), "movies": os.environ.get("MOVIES_DIR", "media/movies")}
 CONFIG = os.environ.get("CONFIG_DIR", "/config")          # settings, run log, poster cache
 TMDB_KEY = os.environ.get("TMDB_API_KEY", "")            # optional: your own free TMDB key
-SEERR_URL = os.environ.get("SEERR_URL", "").rstrip("/")  # optional: ask your own Seerr (no TMDB key needed)
-SEERR_KEY = os.environ.get("SEERR_API_KEY", "")
-PLEX_URL = os.environ.get("PLEX_URL", "").rstrip("/")     # optional: tell Plex to rescan after changes
-PLEX_TOKEN = os.environ.get("PLEX_TOKEN", "")
+# Seerr and Plex are optional. Their address and key are typed in Settings > Connections (kept in CONFIG/secrets.json,
+# readable by the cleaner only, never sent back to the page); the SEERR_URL, SEERR_API_KEY, PLEX_URL and PLEX_TOKEN
+# environment variables still work as a fallback.
+SECRET_ENV = {"seerrUrl": "SEERR_URL", "seerrKey": "SEERR_API_KEY", "plexUrl": "PLEX_URL", "plexToken": "PLEX_TOKEN"}
 ONLINE = os.environ.get("POSTERS_ONLINE", "1") == "1"    # 0 = never contact the internet
 READ_ONLY = os.environ.get("READ_ONLY", "0") == "1"      # 1 = look only, refuse every change
 HOST = os.environ.get("HOST", "0.0.0.0")
@@ -126,12 +126,66 @@ DEFAULTS = {
     "limit": 2000,                    # a scheduled run stops if it would move more than this
     "plexTrash": True,                # after the rescan, empty Plex's trash so replaced and removed files stop showing as Unavailable
     "plexAuto": True,                 # tell Plex to rescan after the cleaner changes files (when Plex is set up)
+    "seerrRetry": {"on": True, "time": "08:00"},  # once a day, send again the requests Seerr marked FAILED (when Seerr is set up)
     "dupGood": [720, 1080],           # which duplicate to suggest keeping: these resolutions are equally good
     "dupSource": True,                # ... then the better source: BluRay and WEB-DL over an HDTV capture (after the encoding)
     "dupHevc": True,                  # ... then prefer the HEVC (x265) encoding
     "dupSize": "smaller",             # ... then keep the smaller or the larger file
 }
 LOCK = threading.RLock()
+
+
+def secret(name):
+    """A connection value: the one saved in Settings wins, else the environment variable."""
+    value = ""
+    try:
+        with open(os.path.join(CONFIG, "secrets.json"), encoding="utf-8") as f:
+            value = str(json.load(f).get(name) or "")
+    except (OSError, ValueError):
+        pass
+    value = value or os.environ.get(SECRET_ENV[name], "")
+    return value.rstrip("/") if name.endswith("Url") else value
+
+
+def save_secrets(raw):
+    """Keep what the page sent. A blank key means 'leave it as it is'; 'clear' lists the ones to forget. Nothing is logged."""
+    have = {}
+    try:
+        with open(os.path.join(CONFIG, "secrets.json"), encoding="utf-8") as f:
+            have = {k: str(v) for k, v in json.load(f).items() if k in SECRET_ENV}
+    except (OSError, ValueError):
+        pass
+    errors = []
+    for name in SECRET_ENV:
+        if name in (raw.get("clear") or []):
+            have.pop(name, None)
+            continue
+        value = str(raw.get(name) or "").strip()
+        if not value:
+            continue
+        if name.endswith("Url") and not re.match(r"^https?://[^\s/]+(:\d{1,5})?(/\S*)?$", value):
+            errors.append("%s must look like http://192.168.1.20:5055" % ("Seerr address" if name == "seerrUrl" else "Plex address"))
+        elif not name.endswith("Url") and (len(value) > 300 or re.search(r"\s", value)):
+            errors.append("That key has spaces or is too long")
+        else:
+            have[name] = value.rstrip("/") if name.endswith("Url") else value
+    if errors:
+        return {"done": 0, "errors": errors[:1]}
+    os.makedirs(CONFIG, exist_ok=True)
+    path = os.path.join(CONFIG, "secrets.json")
+    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(have, f)
+    os.replace(path + ".tmp", path)
+    os.chmod(path, 0o600)
+    log.info("connection settings saved (%s)", ", ".join(sorted(have)) or "none")
+    return {"done": 1, "errors": []}
+
+
+def connections():
+    """What the page may know: addresses and whether a key exists, never the keys."""
+    return {"seerrUrl": secret("seerrUrl"), "seerrSet": bool(secret("seerrUrl") and secret("seerrKey")),
+            "plexUrl": secret("plexUrl"), "plexSet": bool(secret("plexUrl") and secret("plexToken"))}
 
 
 def read_json(name, default):
@@ -183,6 +237,11 @@ def clean_settings(raw):
         s["plexTrash"] = bool(raw["plexTrash"])
     if "plexAuto" in raw:
         s["plexAuto"] = bool(raw["plexAuto"])
+    retry = raw.get("seerrRetry")
+    if isinstance(retry, dict):
+        s["seerrRetry"]["on"] = bool(retry.get("on"))
+        if re.match(r"^([01]\d|2[0-3]):[0-5]\d$", str(retry.get("time"))):
+            s["seerrRetry"]["time"] = retry["time"]
     if "dupSource" in raw:
         s["dupSource"] = bool(raw["dupSource"])
     if "dupHevc" in raw:
@@ -245,6 +304,113 @@ def scheduler():
                 log.info("scheduled run: %s", json.dumps(run_auto("schedule")))
         except Exception as e:  # keep the scheduler alive whatever happens
             log.exception("scheduler problem")
+        time.sleep(30)
+
+
+# --- Seerr: send failed requests again (optional) ---------------------------------
+RETRY_LOCK = threading.Lock()
+
+
+def seerr_api(method, path, url=None, key=None):
+    request = urllib.request.Request((url or secret("seerrUrl")) + "/api/v1" + path, method=method, data=b"{}" if method == "POST" else None,
+                                     headers={"X-Api-Key": key or secret("seerrKey"), "Accept": "application/json",
+                                              "Content-Type": "application/json", "User-Agent": "media-cleaner/1.0"})
+    with urllib.request.urlopen(request, timeout=90) as response:
+        return json.loads(response.read(5 * MB) or b"{}")
+
+
+def typed_or_saved(body, url_name, key_name, label):
+    """The address and key to test: what is typed in the boxes, else what is saved. Returns (url, key, error)."""
+    url = str(body.get(url_name) or "").strip().rstrip("/") or secret(url_name)
+    key = str(body.get(key_name) or "").strip() or secret(key_name)
+    if not re.match(r"^https?://[^\s/]+(:\d{1,5})?$", url):
+        return "", "", "%s address must look like http://192.168.1.20:5055" % label
+    if not key:
+        return "", "", "%s key is empty" % label
+    return url, key, ""
+
+
+def test_seerr(body):
+    url, key, error = typed_or_saved(body, "seerrUrl", "seerrKey", "Seerr")
+    if error:
+        return {"done": 0, "errors": [error]}
+    try:
+        who = seerr_api("GET", "/auth/me", url, key)
+        failed = len(seerr_api("GET", "/request?filter=failed&take=50", url, key).get("results", []))
+        return {"done": 1, "errors": [], "who": who.get("displayName") or who.get("email") or "ok", "failed": failed}
+    except urllib.error.HTTPError as e:
+        return {"done": 0, "errors": ["Seerr answered, but refused the key (%s)" % e.code if e.code in (401, 403) else "Seerr answered with an error (%s)" % e.code]}
+    except Exception as e:
+        return {"done": 0, "errors": ["Seerr did not answer: %s" % getattr(e, "reason", e)]}
+
+
+def test_plex(body):
+    url, token, error = typed_or_saved(body, "plexUrl", "plexToken", "Plex")
+    if error:
+        return {"done": 0, "errors": [error]}
+    try:
+        data = json.loads(fetch(url + "/library/sections", headers={"Accept": "application/json", "X-Plex-Token": token}))
+        return {"done": 1, "errors": [], "libraries": len(data["MediaContainer"].get("Directory", []))}
+    except urllib.error.HTTPError as e:
+        return {"done": 0, "errors": ["Plex answered, but refused the token (%s)" % e.code if e.code in (401, 403) else "Plex answered with an error (%s)" % e.code]}
+    except Exception as e:
+        return {"done": 0, "errors": ["Plex did not answer: %s" % getattr(e, "reason", e)]}
+
+
+def seerr_failed():
+    return seerr_api("GET", "/request?filter=failed&take=50&sort=added").get("results", [])
+
+
+def retry_failed(how):
+    """Ask Seerr to send each FAILED request again. It never creates, approves, declines or deletes anything."""
+    entry = {"when": datetime.datetime.now().strftime("%d %b %Y %H:%M"), "how": how, "found": 0, "retried": 0, "stillFailed": 0, "note": ""}
+    if not (secret("seerrUrl") and secret("seerrKey")):
+        entry["note"] = "Seerr is not set up (Settings > Connections)"
+        return entry
+    if READ_ONLY:
+        entry["note"] = "preview mode: nothing was changed"
+        return entry
+    if not RETRY_LOCK.acquire(blocking=False):
+        entry["note"] = "a retry is already running"
+        return entry
+    try:
+        failed = seerr_failed()
+        entry["found"] = len(failed)
+        problems = []
+        for r in failed:
+            try:
+                seerr_api("POST", "/request/%d/retry" % int(r["id"]))
+                entry["retried"] += 1
+            except Exception as e:
+                problems.append("#%s: %s" % (r.get("id"), e))
+            time.sleep(1)
+        if failed:
+            time.sleep(5)
+            entry["stillFailed"] = len(seerr_failed())
+        entry["note"] = "; ".join(problems[:2])
+    except Exception as e:
+        entry["note"] = "could not ask Seerr: %s" % e
+        log.warning("seerr retry: %s", e)
+    finally:
+        RETRY_LOCK.release()
+    write_json("seerr-retry.json", [entry] + read_json("seerr-retry.json", [])[:19])
+    return entry
+
+
+def seerr_scheduler():
+    due, seen = None, None
+    while True:
+        try:
+            plan = settings()["seerrRetry"]
+            daily = {"every": "daily", "day": 0, "time": plan["time"]}
+            if plan != seen:  # new or changed: wait for the next occurrence, do not run at once
+                seen, due = plan, next_run(daily, datetime.datetime.now())
+            if plan["on"] and datetime.datetime.now() >= due:
+                due = next_run(daily, datetime.datetime.now())
+                if secret("seerrUrl") and secret("seerrKey"):
+                    log.info("seerr retry: %s", json.dumps(retry_failed("schedule")))
+        except Exception:
+            log.exception("seerr scheduler problem")
         time.sleep(30)
 
 
@@ -446,7 +612,9 @@ def everything():
     data = {"tv": scan("tv"), "movies": scan("movies"), "junk": junk_list(),
             "disk": {"used": disk.used, "total": disk.total}, "readOnly": READ_ONLY,
             "settings": settings(), "runs": read_json("runs.json", [])[:5],
-            "plex": {"set": bool(PLEX_URL and PLEX_TOKEN)},
+            "plex": {"set": bool(secret("plexUrl") and secret("plexToken"))}, "conn": connections(),
+            "seerr": {"set": bool(secret("seerrUrl") and secret("seerrKey")), "last": (read_json("seerr-retry.json", [])[:1] or [None])[0],
+                      "next": next_run({"every": "daily", "day": 0, "time": settings()["seerrRetry"]["time"]}, datetime.datetime.now()).strftime("%a %d %b, %H:%M") if settings()["seerrRetry"]["on"] else ""},
             "ignored": [dict(v, path=k) for k, v in sorted(read_json("ignored.json", {}).items())],
             "next": next_run(settings()["schedule"], datetime.datetime.now()).strftime("%a %d %b, %H:%M") if settings()["schedule"]["on"] else ""}
     log.info("scan: tv %d, movies %d, junk %d files in %.1f s", len(data["tv"]), len(data["movies"]), len(data["junk"]), time.time() - began)
@@ -460,7 +628,7 @@ def plex_trash(keys, head):
     time.sleep(5)
     for _ in range(120):  # up to 10 minutes of scanning
         try:
-            acts = json.loads(fetch(PLEX_URL + "/activities", headers=head))["MediaContainer"].get("Activity", [])
+            acts = json.loads(fetch(secret("plexUrl") + "/activities", headers=head))["MediaContainer"].get("Activity", [])
         except Exception:
             break
         if not any(str(a.get("type", "")).startswith("library.update") for a in acts):
@@ -468,7 +636,7 @@ def plex_trash(keys, head):
         time.sleep(5)
     for key in keys:
         try:
-            fetch("%s/library/sections/%s/emptyTrash" % (PLEX_URL, key), headers=head, method="PUT")
+            fetch("%s/library/sections/%s/emptyTrash" % (secret("plexUrl"), key), headers=head, method="PUT")
             log.info("plex trash emptied for library %s", key)
         except Exception as e:
             log.warning("plex empty trash failed for library %s: %s", key, str(e)[:160])
@@ -476,16 +644,16 @@ def plex_trash(keys, head):
 
 def plex_scan(library=None, trash=False):
     """Ask Plex to rescan its movie and/or show libraries. The token goes in a header and is never shown."""
-    if not PLEX_URL or not PLEX_TOKEN:
-        return {"done": 0, "errors": ["Plex is not set up (PLEX_URL and PLEX_TOKEN)"]}
-    head = {"Accept": "application/json", "X-Plex-Token": PLEX_TOKEN}
+    if not secret("plexUrl") or not secret("plexToken"):
+        return {"done": 0, "errors": ["Plex is not set up (Settings > Connections)"]}
+    head = {"Accept": "application/json", "X-Plex-Token": secret("plexToken")}
     try:
-        sections = json.loads(fetch(PLEX_URL + "/library/sections", headers=head))["MediaContainer"].get("Directory", [])
+        sections = json.loads(fetch(secret("plexUrl") + "/library/sections", headers=head))["MediaContainer"].get("Directory", [])
         wanted = {"movies": ["movie"], "tv": ["show"], None: ["movie", "show"]}[library]
         count, clear = 0, []
         for s in sections:
             if s.get("type") in wanted:
-                fetch("%s/library/sections/%s/refresh" % (PLEX_URL, s["key"]), headers=head)
+                fetch("%s/library/sections/%s/refresh" % (secret("plexUrl"), s["key"]), headers=head)
                 count += 1
                 folder = os.path.join(DATA, LIBRARIES["movies" if s["type"] == "movie" else "tv"])
                 if os.path.isdir(folder) and os.listdir(folder):  # never empty the trash when the library folder looks unmounted
@@ -501,7 +669,7 @@ def plex_scan(library=None, trash=False):
 
 def tell_plex(library):
     """After a change: rescan in the background if the user wants that."""
-    if PLEX_URL and PLEX_TOKEN and settings()["plexAuto"]:
+    if secret("plexUrl") and secret("plexToken") and settings()["plexAuto"]:
         threading.Thread(target=plex_scan, args=(library, settings()["plexTrash"]), daemon=True).start()
 
 
@@ -800,9 +968,9 @@ def fetch(url, limit=5 * MB, headers={}, method=None):
 def look_up(library, title, year):
     """Return (official title, year, poster URL) or None."""
     q = urllib.parse.quote(title)
-    if SEERR_URL and SEERR_KEY:
+    if secret("seerrUrl") and secret("seerrKey"):
         wanted = "tv" if library == "tv" else "movie"
-        results = json.loads(fetch(SEERR_URL + "/api/v1/search?query=" + q, headers={"X-Api-Key": SEERR_KEY}))["results"]
+        results = json.loads(fetch(secret("seerrUrl") + "/api/v1/search?query=" + q, headers={"X-Api-Key": secret("seerrKey")}))["results"]
         hits = [r for r in results if r.get("mediaType") == wanted and r.get("posterPath")]
         if year and library == "movies":
             hits.sort(key=lambda r: not (r.get("releaseDate") or "").startswith(year))
@@ -826,7 +994,7 @@ def look_up(library, title, year):
 
 def art(library, title, year, folder):
     """Poster for one card: the folder's own poster.jpg, else the cached or looked-up one."""
-    key = hashlib.sha256(("%s|%s|%s|%d" % (library, title.lower(), year, bool(TMDB_KEY or SEERR_KEY))).encode()).hexdigest()[:24]
+    key = hashlib.sha256(("%s|%s|%s|%d" % (library, title.lower(), year, bool(TMDB_KEY or secret("seerrKey")))).encode()).hexdigest()[:24]
     posters = os.path.join(CONFIG, "posters")
     meta, image = os.path.join(posters, key + ".json"), os.path.join(posters, key + ".jpg")
     try:
@@ -997,7 +1165,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, "{}")
         if self.path not in ("/api/clienterror",):
             log.info("%s asked %s", self.headers.get("Remote-User", "?"), self.path)
-        if READ_ONLY and self.path not in ("/api/ignore", "/api/unignore"):  # ignoring is a setting, not a file change
+        if READ_ONLY and self.path not in ("/api/ignore", "/api/unignore", "/api/secrets", "/api/seerr-test"):  # ignoring is a setting, not a file change
             return self.reply(200, json.dumps({"done": 0, "errors": ["preview mode: nothing was changed"]}))
         try:
             self.act(json.loads(raw or b"{}"))
@@ -1014,6 +1182,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps(ignore(body.get("lib", ""), body.get("paths", []), self.path == "/api/unignore")))
         if self.path == "/api/split":
             return self.reply(200, json.dumps(split_apply("movies", body.get("ids", []))))
+        if self.path == "/api/secrets":
+            return self.reply(200, json.dumps(save_secrets(body)))
+        if self.path == "/api/seerr-test":
+            return self.reply(200, json.dumps(test_seerr(body)))
+        if self.path == "/api/plex-test":
+            return self.reply(200, json.dumps(test_plex(body)))
+        if self.path == "/api/seerr-retry":
+            entry = retry_failed("run now")
+            return self.reply(200, json.dumps({"done": entry["retried"], "stillFailed": entry["stillFailed"], "errors": [entry["note"]] if entry["note"] else []}))
         if self.path == "/api/plex-scan":
             return self.reply(200, json.dumps(plex_scan(None, settings()["plexTrash"])))
         if self.path == "/api/split-undo":
@@ -1042,7 +1219,8 @@ if __name__ == "__main__":
     os.umask(0o002)
     setup_logging()
     threading.Thread(target=scheduler, daemon=True).start()
+    threading.Thread(target=seerr_scheduler, daemon=True).start()
     if not TRUSTED_GATE:
         log.warning("TRUSTED_GATE is not set: every web request is refused (the gate's address must be set)")
-    log.info("start: gate %s, port %s, data %s, read-only %s, plex %s, schedule %s", ",".join(TRUSTED_GATE) or "-", PORT, DATA, READ_ONLY, bool(PLEX_URL and PLEX_TOKEN), settings()["schedule"]["on"])
+    log.info("start: gate %s, port %s, data %s, read-only %s, plex %s, schedule %s", ",".join(TRUSTED_GATE) or "-", PORT, DATA, READ_ONLY, bool(secret("plexUrl") and secret("plexToken")), settings()["schedule"]["on"])
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

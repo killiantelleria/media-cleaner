@@ -6,7 +6,7 @@ addEventListener('unhandledrejection',e=>reportError('promise: '+(e.reason&&e.re
 const CATS={junk:['Junk files',1],image:['Loose images',1],sample:['Samples',1],folder:['Empty folders',1],dup:['Duplicates',0],parts:['Multi-part films',0],extra:['Extras',0],other:['Other files',0]};
 const ICON={tv:'<rect x="3" y="7" width="18" height="12" rx="2"/><path d="m8 3 4 4 4-4"/>',movies:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',junk:'<path d="M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3"/>',gear:'<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>',broom:'<path d="m19 4-7 7M9 10l5 5-3 6-8-8zM6 16l2-2"/>',x:'<path d="M6 6l12 12M18 6 6 18"/>'};
 const svg=k=>'<svg viewBox="0 0 24 24">'+ICON[k]+'</svg>';
-const files=[]; let disk={used:0,total:1}, readOnly=false, prefs=null, runs=[], nextRun='', ignoredList=[], plexSet=false;
+const files=[]; let disk={used:0,total:1}, readOnly=false, prefs=null, runs=[], nextRun='', ignoredList=[], plexSet=false, conn={}, seerrInfo={};
 let tab='tv', cat=null, q='', openGroup=null;
 const picked=new Set();
 const safe=f=>!!CATS[f.cat]&&CATS[f.cat][1]===1;
@@ -120,7 +120,7 @@ function askDelete(){const all=inTab(); modal('Delete '+all.length+' files for g
 let timer; function toast(text,undo,stay){const t=$('toast'); t.replaceChildren(h('span',{textContent:text})); if(undo)t.append(h('button',{textContent:'Undo',onclick:()=>{undo();t.classList.remove('show')}})); t.classList.add('show'); clearTimeout(timer); if(!stay)timer=setTimeout(()=>t.classList.remove('show'),6000)}
 async function load(silent){
  if(!silent)$('content').innerHTML='<div class="empty"><b>Scanning your library</b>This can take a minute.</div>';
- const d=await (await fetch('api/all')).json(); disk=d.disk; readOnly=d.readOnly; prefs=d.settings; runs=d.runs; nextRun=d.next; ignoredList=d.ignored||[]; plexSet=!!(d.plex&&d.plex.set); files.length=0;
+ const d=await (await fetch('api/all')).json(); disk=d.disk; readOnly=d.readOnly; prefs=d.settings; runs=d.runs; nextRun=d.next; ignoredList=d.ignored||[]; plexSet=!!(d.plex&&d.plex.set); conn=d.conn||{}; seerrInfo=d.seerr||{}; files.length=0;
  Object.keys(prefs.low).forEach(k=>CATS[k][1]=prefs.low[k]?1:0);
  ['tv','movies'].forEach(lib=>{const seen=new Set(); d[lib].forEach(f=>{if(seen.has(f.path))return; seen.add(f.path); files.push({...f,id:f.path,lib,junked:false})})});
  d.junk.forEach(f=>files.push({...f,id:'junk:'+f.path,junked:true}));
@@ -171,8 +171,33 @@ p.append(h('h3',{textContent:'Duplicates: which copy to suggest keeping'}));
  const hv=h('select',{className:'field',ariaLabel:'HEVC'}); [[true,'Prefer HEVC (x265): smaller files, same quality'],[false,'Ignore the encoding']].forEach(([v,x])=>hv.append(h('option',{value:String(v),textContent:x,selected:s.dupHevc===v}))); hv.onchange=()=>s.dupHevc=hv.value==='true';
  const sz2=h('select',{className:'field',ariaLabel:'Size'}); [['smaller','Between equals, keep the smaller file'],['larger','Between equals, keep the larger file']].forEach(([v,x])=>sz2.append(h('option',{value:v,textContent:x,selected:s.dupSize===v}))); sz2.onchange=()=>s.dupSize=sz2.value;
  p.append(presets,res,h('div',{className:'inline'},so),h('div',{className:'inline'},hv),h('div',{className:'inline'},sz2),h('p',{className:'sub',textContent:'With nothing ticked, the highest resolution wins. This only suggests which boxes to tick: nothing is removed until you press Clean.'}));
-p.append(h('h3',{textContent:'Plex'}));
- if(!plexSet)p.append(h('p',{className:'sub',textContent:'Not connected. Set PLEX_URL and PLEX_TOKEN in the stack to let the cleaner tell Plex to rescan after changes.'}));
+p.append(h('h3',{textContent:'Connections'}));
+ p.append(h('p',{className:'sub',textContent:'Saved on the server in the cleaner\'s own settings. Keys are never shown again: leave a key box empty to keep the saved one. Test checks what is typed in the boxes, before you save.'}));
+ p.append(h('details',{className:'sub'},h('summary',{textContent:'Where do I find these? Steps'}),
+  h('p',{},h('b',{textContent:'Seerr address'}),': the address you open Seerr at in your browser, with its port, for example http://192.168.1.20:5055 (use the server\'s IP address, not "localhost").'),
+  h('ol',{},h('li',{textContent:'Open Seerr and sign in as the admin.'}),h('li',{textContent:'Click the gear (Settings), then General.'}),h('li',{textContent:'Copy the API Key shown at the top and paste it into "Seerr API key" here.'}),h('li',{textContent:'Press Test Seerr: it should say who it signed in as.'})),
+  h('p',{},h('b',{textContent:'Plex address'}),': http://<server IP>:32400, for example http://192.168.1.20:32400.'),
+  h('ol',{},h('li',{textContent:'Open Plex in a browser (app.plex.tv) and sign in to your server.'}),h('li',{textContent:'Open any movie or episode, click the three dots, then Get Info, then View XML.'}),h('li',{textContent:'In the address bar of the new tab find X-Plex-Token= and copy what follows it (up to the next &).'}),h('li',{textContent:'Paste it into "Plex token" here and press Test Plex. Never share that token: it works like a password.'})),
+  h('p',{textContent:'The cleaner keeps these in its own settings on the server and never shows a key again. Use the Forget buttons to remove a saved key.'})));
+ const field=(label,value,ph,type)=>h('input',{className:'field wide',value:value||'',placeholder:ph,type:type||'text',autocomplete:'off',ariaLabel:label});
+ const su=field('Seerr address',conn.seerrUrl,'Seerr address, for example http://192.168.1.20:5055'), sk=field('Seerr API key','',conn.seerrSet?'Seerr API key: saved (type to replace)':'Seerr API key (Seerr > Settings > General)','password');
+ const pu=field('Plex address',conn.plexUrl,'Plex address, for example http://192.168.1.20:32400'), pk=field('Plex token','',conn.plexSet?'Plex token: saved (type to replace)':'Plex token','password');
+ const saveConn=async()=>{const r=await (await fetch('api/secrets',{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:JSON.stringify({seerrUrl:su.value,seerrKey:sk.value,plexUrl:pu.value,plexToken:pk.value})})).json(); toast(r.errors.length?r.errors[0]:'Connections saved'); if(!r.errors.length){sk.value='';pk.value='';await load(true)} return !r.errors.length};
+ p.append(su,sk,pu,pk,h('div',{className:'inline'},h('button',{className:'btn primary',textContent:'Save connections',onclick:saveConn}),
+  h('button',{className:'btn',textContent:'Forget Seerr key',onclick:()=>modal('Forget the saved Seerr key?','Daily retries stop until you type a key again.','Forget','primary',async()=>{const r=await (await fetch('api/secrets',{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:JSON.stringify({clear:['seerrKey']})})).json(); toast(r.errors.length?r.errors[0]:'Seerr key forgotten'); load(true)})}),
+  h('button',{className:'btn',textContent:'Forget Plex token',onclick:()=>modal('Forget the saved Plex token?','The cleaner will stop telling Plex to rescan until you type a token again.','Forget','primary',async()=>{const r=await (await fetch('api/secrets',{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:JSON.stringify({clear:['plexToken']})})).json(); toast(r.errors.length?r.errors[0]:'Plex token forgotten'); load(true)})}),
+  h('button',{className:'btn',textContent:'Test Seerr',onclick:async()=>{const r=await (await fetch('api/seerr-test',{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:JSON.stringify({seerrUrl:su.value,seerrKey:sk.value})})).json(); toast(r.errors.length?r.errors[0]:'Seerr works: signed in as '+r.who+'. Failed requests waiting: '+r.failed)}}),
+  h('button',{className:'btn',textContent:'Test Plex',onclick:async()=>{const r=await (await fetch('api/plex-test',{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:JSON.stringify({plexUrl:pu.value,plexToken:pk.value})})).json(); toast(r.errors.length?r.errors[0]:'Plex works: '+r.libraries+' libraries')}})));
+ p.append(h('h3',{textContent:'Seerr: send failed requests again'}));
+ if(!seerrInfo.set)p.append(h('p',{className:'sub',textContent:'Add the Seerr address and key above first.'}));
+ else{const last=seerrInfo.last;
+  p.append(toggle(s.seerrRetry.on,v=>s.seerrRetry.on=v,'Retry failed requests once a day','Requests Seerr marked as failed (for example when a movie lookup was blocked) are sent again. Nothing is created, approved, declined or deleted.'+(seerrInfo.next?' Next run: '+seerrInfo.next+'.':'')));
+  const st=h('input',{type:'time',className:'field',value:s.seerrRetry.time,ariaLabel:'Retry time'}); st.onchange=()=>s.seerrRetry.time=st.value;
+  p.append(h('div',{className:'inline'},'Every day at',st,h('button',{className:'btn primary',textContent:'Save settings',onclick:()=>send('settings',s,'saved')}),
+   h('button',{className:'btn',textContent:'Retry failed requests now',onclick:async()=>{const r=await (await fetch('api/seerr-retry',{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:'{}'})).json(); toast(r.errors.length?r.errors[0]:'Sent again: '+r.done+'. Still failed: '+r.stillFailed); load(true)}})));
+  p.append(h('p',{className:'sub',textContent:last?'Last run: '+last.when+' ('+last.how+'): '+last.found+' failed, '+last.retried+' sent again, '+last.stillFailed+' still failed. '+(last.note||''):'No retry has run yet.'}))}
+ p.append(h('h3',{textContent:'Plex'}));
+ if(!plexSet)p.append(h('p',{className:'sub',textContent:'Not connected. Add the Plex address and token under Connections to let the cleaner tell Plex to rescan after changes.'}));
  else{const pa=h('input',{type:'checkbox',checked:s.plexAuto,ariaLabel:'Tell Plex'}); pa.onchange=()=>s.plexAuto=pa.checked;
   p.append(h('label',{className:'opt'},pa,h('div',{},h('b',{textContent:'Tell Plex to rescan after every change'}),h('small',{textContent:'After a join, a move into folders, or cleaning videos.'}))),
    (()=>{const pt=h('input',{type:'checkbox',checked:s.plexTrash,ariaLabel:'Empty Plex trash'}); pt.onchange=()=>s.plexTrash=pt.checked;
