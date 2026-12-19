@@ -18,7 +18,8 @@ TOKENS = ":root{--canvas:#f7f7f5;--surface:#fff;--sunken:#efefec;--line:#dcdcd6;
 KBAR = "body::before{content:'kNAS';display:block;height:52px;background:#111;color:#fff;padding:16px;font-size:14px}"
 KNAS_JS = "window.KNAS={patchFetch(){},init(){return Promise.resolve()},whenSignedOut:null,noticeTarget:''};"
 
-def ago(**kw): return (dt.datetime.now() - dt.timedelta(**kw)).strftime("%Y-%m-%dT%H:%M")
+def ago(zone=True, **kw):   # Seerr's createdAt is UTC; the contract sends the full ISO string with the Z
+    t = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(**kw)); return t.strftime("%Y-%m-%dT%H:%M:%S.000Z") if zone else t.strftime("%Y-%m-%dT%H:%M")
 def fresh():
     return {"plex": True, "seerr": True, "failedCount": 2, "mode": "failed", "readOnly": False, "calls": [], "gets": [],
             "version": {"number": "1.1.0", "build": "3f9c2a1", "deployed": "2026-12-20 09:14"},
@@ -36,7 +37,7 @@ def all_json():
     seerr = {"set": S["seerr"], "last": S["history"][0], "next": "Sun 20 Dec, 08:00", "failed": S["failedCount"] if S["seerr"] else None}
     d = {"tv": [tv_file("media/tv/Show A/S01/readme.txt", "Show A", 10, "junk"), tv_file("media/tv/Show A/S01/x.nfo", "Show A", 10, "junk"), tv_file("media/tv/Show B/S01/ad.png", "Show B", 10, "image")],
          "movies": [], "junk": [], "disk": {"used": 10**12, "total": 2 * 10**12}, "readOnly": S["readOnly"], "settings": S["settings"], "runs": [],
-         "plex": {"set": S["plex"]}, "conn": {"seerrUrl": "http://192.168.1.20:5055" if S["seerr"] else "", "seerrSet": S["seerr"], "plexUrl": "http://192.168.1.20:32400" if S["plex"] else "", "plexSet": S["plex"]},
+         "plex": {"set": S["plex"]}, "conn": {"seerrUrl": "http://192.168.1.20:5055" if S["seerr"] else "", "seerrSet": S["seerr"], "seerrKey": FAKE_KEY, "plexToken": FAKE_KEY, "plexUrl": "http://192.168.1.20:32400" if S["plex"] else "", "plexSet": S["plex"]},
          "seerr": seerr, "ignored": [], "next": ""}
     if S["version"] is not None: d["version"] = S["version"]
     return d
@@ -62,6 +63,7 @@ class Fake(BaseHTTPRequestHandler):
         if p == "/api/seerr-requests":
             if not S["seerr"]: return self.send(json.dumps({"set": False, "on": False, "next": "", "failed": [], "history": S["history"], "error": ""}))
             err = "Seerr said 401 (check the API key)" if S["mode"] == "error" else ""
+            if S["mode"] == "partial": return self.send(json.dumps({"set": True, "on": True, "next": ""}))
             failed = [] if S["mode"] in ("empty", "error") else S["failed"]
             return self.send(json.dumps({"set": True, "on": True, "next": "Sun 20 Dec, 08:00", "failed": failed, "history": S["history"], "error": err}))
         self.send("not found", "text/plain", 404)
@@ -73,6 +75,7 @@ class Fake(BaseHTTPRequestHandler):
             S["failedCount"] = len(S["failed"])
             return self.send(json.dumps({"done": 1, "stillFailed": len(S["failed"]), "errors": []}))
         if self.path == "/api/settings": S["settings"] = body
+        if self.path == "/api/secrets" and S.get("secretsError"): return self.send(json.dumps({"done": 0, "errors": [S["secretsError"]]}))
         if self.path == "/api/plex-scan": return self.send(json.dumps({"done": 2, "errors": []}))
         if self.path == "/api/plex-test": return self.send(json.dumps({"libraries": 2, "errors": []}))
         if self.path == "/api/seerr-test": return self.send(json.dumps({"who": "admin", "failed": 2, "errors": []}))
@@ -83,9 +86,9 @@ LABELS = ["TV shows", "Movies", "Junk", "Organise", "Requests", "Settings"]
 TABS = ["Cleaning", "Duplicates", "Connections", "Seerr retry", "Logs", "About"]
 TABBAR = ".tabs [role=tab]"
 
-def open_page(browser, width, **state):
+def open_page(browser, width, tz=None, **state):
     S.clear(); S.update(fresh()); S.update(state)
-    ctx = browser.new_context(viewport={"width": width, "height": 844 if width < 700 else 900})   # no touch: the strictest case for the 44 px rule
+    ctx = browser.new_context(viewport={"width": width, "height": 844 if width < 700 else 900}, timezone_id=tz)   # no touch: the strictest case for the 44 px rule
     ctx.set_default_timeout(8000); page = ctx.new_page(); errors = []; page.on("pageerror", lambda e: errors.append(str(e))); page.errors = errors
     page.goto(BASE); page.wait_for_selector("#nav .nav"); page.wait_for_selector(".poster")
     return page
@@ -95,7 +98,7 @@ def settings(page, tab="Cleaning"):
 def toast(page): page.wait_for_selector("#toast.show"); return page.inner_text("#toast")
 def no_h_scroll(page): return page.evaluate("document.documentElement.scrollWidth<=innerWidth && document.body.scrollWidth<=innerWidth")
 def short_controls(page):
-    return page.evaluate("""()=>[...document.querySelectorAll('button,a.btn,[role=tab],select,input.field,summary')].filter(e=>e.offsetParent&&!e.closest('[hidden]')).map(e=>[e.tagName+':'+(e.textContent||e.ariaLabel||'').trim().slice(0,30),e.getBoundingClientRect().height]).filter(([n,h])=>h<43.5)""")
+    return page.evaluate("""()=>[...document.querySelectorAll('button,a.btn,[role=tab],select,input.field,summary,.search input')].filter(e=>e.offsetParent&&!e.closest('[hidden]')).map(e=>[e.tagName+':'+(e.textContent||e.ariaLabel||'').trim().slice(0,30),e.getBoundingClientRect().height]).filter(([n,h])=>h<43.5)""")
 
 def t_ac1(b):
     for w in (1280, 390):
@@ -148,7 +151,7 @@ def t_ac5(b):
         for tab in TABS:
             p.click(TABBAR + ":text-is('%s')" % tab); bar = p.locator("#bar"); assert bar.is_visible(), tab
             bb = bar.bounding_box(); assert bb["y"] + bb["height"] <= p.evaluate("innerHeight") + 1 and bb["y"] > 0, (tab, bb)
-            assert p.locator("button", has_text=re.compile(r"^Save")).count() == 1, "exactly one Save button on " + tab
+            assert p.locator("button", has_text=re.compile(r"^Save$|^Saving")).count() == 1, "exactly one Save button on " + tab
         p.click(TABBAR + ":text-is('Cleaning')"); assert "All saved" in p.inner_text("#bar") and "Unsaved" not in p.inner_text("#bar")
         p.click("label.opt:has-text('Extras') input"); assert "Unsaved changes" in p.inner_text("#bar")
         p.click(TABBAR + ":text-is('Connections')"); assert "Unsaved changes" in p.inner_text("#bar"), "unsaved state follows you across tabs"
@@ -181,7 +184,10 @@ def t_ac8(b):
     p = open_page(b, 1280); p.click("#nav .nav:has-text('Settings')"); p.click(TABBAR + ":text-is('Connections')")
     for l in ("Seerr API key", "Plex token"): assert p.input_value("input[aria-label='%s']" % l) == "" and p.get_attribute("input[aria-label='%s']" % l, "type") == "password"
     assert "saved (type to replace)" in p.get_attribute("input[aria-label='Seerr API key']", "placeholder")
-    assert FAKE_KEY not in p.content()
+    def leaks(): return p.evaluate("(k)=>document.body.innerText.includes(k)||document.documentElement.outerHTML.includes(k)||[...document.querySelectorAll('input,textarea,select')].some(e=>(e.value||'').includes(k)||(e.placeholder||'').includes(k))", FAKE_KEY)
+    for tab in TABS:
+        p.click(TABBAR + ":text-is('%s')" % tab); p.wait_for_selector(".panel"); assert not leaks(), "a key-shaped value from /api/all is rendered on " + tab
+    p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".rrow"); assert not leaks(), "key rendered on Requests"
     # the library pages still work: pick, clean dialog, back
     p.click("#nav .nav:has-text('TV shows')"); p.wait_for_selector(".poster"); assert p.locator(".poster").count() == 2 and "3 ticked" in p.inner_text("#bar")
     p.click("#bar button:text-is('Untick all')"); assert "0 ticked" in p.inner_text("#bar"); p.click("#bar button:text-is('Tick all 3')"); p.click("#bar button.primary"); p.wait_for_selector("#modal.show")
@@ -192,6 +198,27 @@ def t_ac8(b):
     p.click("#nav .nav:has-text('Organise')"); p.wait_for_selector("#content .panel, #content .empty")
     assert not p.errors, p.errors
 
+def t_fix_time(b):   # Seerr's createdAt is UTC: "3 h ago" must not depend on the browser's time zone
+    for tz in ("Pacific/Auckland", "America/Los_Angeles", "UTC"):
+        for zone in (True, False):   # with the Z, and an old-style string with no zone designator (read as UTC)
+            S.clear(); fr = fresh(); fr["failed"][0]["created"] = ago(zone=zone, hours=3); fr["failed"][1]["created"] = ago(zone=zone, days=2)
+            p = open_page(b, 1280, tz=tz); S.update(fr); p.click("#nav .nav:has-text('Settings')"); p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".rrow")
+            t = p.inner_text("#content"); assert "3 h ago" in t and "2 days ago" in t, (tz, zone, t)
+    p = open_page(b, 1280, tz="Pacific/Auckland"); S["failed"][0]["created"] = "+2026-bad"; S["failed"][0].pop("requestedBy")
+    p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".rrow"); t = p.inner_text(".rrow >> nth=0"); assert "Requested by someone" in t and "NaN" not in t and "undefined" not in t, t
+def t_fix_messages(b):
+    p = open_page(b, 1280, secretsError="Seerr address must look like http://192.168.1.20:5055"); settings(p, "Connections"); p.fill("input[aria-label='Seerr API key']", "x"); p.click("#bar button:text-is('Save')")
+    assert "Settings saved, connections not" in toast(p) and "must look like" in p.inner_text("#toast"); assert "Unsaved changes" in p.inner_text("#bar"), "stays unsaved when connections failed"
+    p.click(TABBAR + ":text-is('Cleaning')"); assert "Unsaved changes" in p.inner_text("#bar")
+def t_fix_preview(b):
+    p = open_page(b, 1280, readOnly=True); assert p.locator("#hact button:text-is('Update Plex')").is_disabled(); settings(p, "Cleaning")
+    assert p.locator("#bar button:text-is('Save')").is_disabled() and "preview" in p.inner_text("#bar").lower(), p.inner_text("#bar")
+    p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".rrow"); assert p.locator(".rrow button").first.is_disabled()
+def t_fix_requests(b):
+    p = open_page(b, 1280); p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".rrow"); assert p.locator("#content button:text-is('Retry schedule')").count() == 1
+    S["mode"] = "partial"   # a reply with no failed / history arrays must not break the page
+    p = open_page(b, 1280, mode="partial"); p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".panel"); assert not p.errors, p.errors
+    assert "Nothing failed" in p.inner_text("#content") or "error" in p.inner_text("#content").lower()
 def main():
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Fake); threading.Thread(target=srv.serve_forever, daemon=True).start()
     failed = []
@@ -199,7 +226,7 @@ def main():
         with sync_playwright() as pw:
             b = pw.chromium.launch(executable_path=os.environ.get("PW_CHROMIUM") or None)   # PW_CHROMIUM: path of an already installed chrome.exe
             for name, fn in list(globals().items()):
-                if not name.startswith("t_ac"): continue
+                if not name.startswith(("t_ac", "t_fix")): continue
                 try: fn(b); print("ok   ", name)
                 except Exception as e: failed.append(name); print("FAIL ", name, "-", type(e).__name__, str(e).splitlines()[0][:300] if str(e) else traceback.format_exc().splitlines()[-3])
             b.close()
