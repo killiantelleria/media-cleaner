@@ -1,5 +1,5 @@
 """Run: python tests/test_app.py  (works on a throwaway folder, no internet)."""
-import base64, json, os, sys, tempfile, threading, time, urllib.error, urllib.request
+import base64, json, os, re, socket, sys, tempfile, threading, time, urllib.error, urllib.request
 d = tempfile.mkdtemp()
 os.environ.update(DATA_DIR=d, CONFIG_DIR=os.path.join(d, "cfg"), TRUSTED_GATE="127.0.0.1", POSTERS_ONLINE="0")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app")); sys.dont_write_bytecode = True
@@ -220,7 +220,7 @@ assert get("ui.js")[0] == 200 and get("ui.css")[0] == 200
 app.TRUSTED_GATE = {"10.9.9.9"}                       # a forged Remote-User from any other address is refused
 assert get("")[0] == 401 and get("api/delete", data=b"{}", extra={"X-Cleaner": "1"})[0] == 401 and app.junk_list()
 app.TRUSTED_GATE = {"127.0.0.1"}
-code, body = get("api/all"); assert code == 200 and set(json.loads(body)) == {"tv", "movies", "junk", "disk", "readOnly", "settings", "runs", "next", "ignored", "plex", "conn", "seerr"}
+code, body = get("api/all"); assert code == 200 and set(json.loads(body)) == {"tv", "movies", "junk", "disk", "readOnly", "settings", "runs", "next", "ignored", "plex", "conn", "seerr", "version"}
 assert get(a["poster"])[0] == 200 and get("poster/../app.py")[0] == 404
 assert get("api/delete", data=b"{}")[0] == 403
 app.READ_ONLY = True
@@ -232,7 +232,9 @@ assert json.loads(get("api/delete", data=b"{}", extra={"X-Cleaner": "1"})[1])["d
 assert app.junk_list() == [] and os.path.exists(os.path.join(d, show, "Show A S01E01.mkv"))
 # --- connections typed in Settings, and the daily Seerr retry (a fake Seerr on a thread) -------------------------
 class FakeSeerr(app.BaseHTTPRequestHandler):
-    failed, retried, calls = [{"id": 57}, {"id": 58}], [], []
+    failed = [{"id": 57, "type": "movie", "createdAt": "2026-12-17T19:34:10.000Z", "requestedBy": {"displayName": "killiantelleria"}, "media": {"tmdbId": 1001, "mediaType": "movie"}},
+              {"id": 58, "type": "tv", "createdAt": "2026-12-19T10:00:00.000Z", "requestedBy": {"username": "anna"}, "media": {"tmdbId": 2002, "mediaType": "tv"}}]
+    retried, calls, lookup_fail = [], [], set()
     def log_message(self, *a): pass
     def _send(self, obj, code=200):
         body = json.dumps(obj).encode(); self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
@@ -240,6 +242,10 @@ class FakeSeerr(app.BaseHTTPRequestHandler):
         FakeSeerr.calls.append(("GET", self.path, self.headers.get("X-Api-Key")))
         if self.headers.get("X-Api-Key") != "k-secret-123": return self._send({"message": "no"}, 403)
         if self.path.startswith("/api/v1/auth/me"): return self._send({"displayName": "tester"})
+        m = re.match(r"^/api/v1/(movie|tv)/(\d+)$", self.path)
+        if m and int(m.group(2)) in FakeSeerr.lookup_fail: return self._send({"message": "boom"}, 500)
+        if m and m.group(1) == "movie": return self._send({"title": "Ray Gunn", "releaseDate": "2026-03-05"})
+        if m: return self._send({"name": "Night Shift", "firstAirDate": "2024-09-01"})
         if "filter=failed" in self.path: return self._send({"results": [r for r in FakeSeerr.failed if r["id"] not in FakeSeerr.retried or r["id"] == 58]})
         self._send({}, 404)
     def do_POST(self):
@@ -249,6 +255,13 @@ class FakeSeerr(app.BaseHTTPRequestHandler):
 fs = app.ThreadingHTTPServer(("127.0.0.1", 0), FakeSeerr); threading.Thread(target=fs.serve_forever, daemon=True).start()
 base = "http://127.0.0.1:%d" % fs.server_port
 assert app.retry_failed("test")["note"].startswith("Seerr is not set up")                       # nothing configured: nothing happens
+# MC-UX-1 / MCA-1 AC-1: Seerr not set up: the list answers 200 with the history only
+app.write_json("seerr-retry.json", [{"when": "01 Jan 2026 08:00", "how": "schedule", "found": 1, "retried": 1, "stillFailed": 0, "note": ""}])
+code, body = get("api/seerr-requests"); sr = json.loads(body)
+assert code == 200 and set(sr) == {"set", "on", "next", "failed", "history", "error"}, sr
+assert sr["set"] is False and sr["failed"] == [] and sr["next"] == "" and sr["error"] == "" and sr["history"][0]["how"] == "schedule", sr
+assert get("api/seerr-requests", user=None)[0] == 401
+os.remove(os.path.join(app.CONFIG, "seerr-retry.json"))
 assert app.save_secrets({"seerrUrl": "not a url"})["errors"] and app.save_secrets({"seerrKey": "has space"})["errors"]
 post = lambda path, obj: json.loads(get(path, data=json.dumps(obj).encode(), extra={"X-Cleaner": "1"})[1])
 assert post("api/secrets", {"seerrUrl": base + "/", "seerrKey": "k-secret-123", "plexUrl": "http://p:1"})["done"] == 1
@@ -282,6 +295,65 @@ pb = "http://127.0.0.1:%d" % fp2.server_port
 assert post("api/plex-test", {"plexUrl": pb, "plexToken": "plex-secret"})["libraries"] == 2 and post("api/plex-test", {"plexUrl": pb, "plexToken": "nope"})["errors"]
 assert post("api/plex-test", {"plexUrl": pb, "plexToken": ""})["errors"]          # nothing saved for Plex yet, so a blank token is an error
 fp2.shutdown()
+# --- MC-UX-1 / MCA-1: failed requests list, retry one, count, version -------------------------------------------
+LOGIN_KEY = "k-secret-123"; responses = []
+def seerr_get(path="api/seerr-requests"):
+    code, body = get(path); responses.append(body); return code, json.loads(body)
+app.TITLES.clear(); FakeSeerr.retried.clear(); del FakeSeerr.calls[:]
+app.write_json("seerr-retry.json", [{"when": "w%d" % i, "how": "schedule", "found": 0, "retried": 0, "stillFailed": 0, "note": ""} for i in range(25)])
+code, sr = seerr_get()                                                                                       # AC-2
+assert code == 200 and sr["set"] is True and sr["error"] == "" and [r["id"] for r in sr["failed"]] == [58, 57], sr   # newest first
+assert sr["failed"][0] == {"id": 58, "title": "Night Shift", "year": "2024", "type": "tv", "requestedBy": "anna", "created": "2026-12-19T10:00"}, sr["failed"][0]
+assert sr["failed"][1] == {"id": 57, "title": "Ray Gunn", "year": "2026", "type": "movie", "requestedBy": "killiantelleria", "created": "2026-12-17T19:34"}, sr["failed"][1]
+assert len(sr["history"]) == 20 and sr["history"][0]["when"] == "w0" and sr["next"]
+looked = lambda: [c for c in FakeSeerr.calls if re.match(r"^/api/v1/(movie|tv)/", c[1])]
+assert len(looked()) == 2
+seerr_get(); assert len(looked()) == 2, "titles are cached: no second lookup"
+app.TITLES.clear(); FakeSeerr.lookup_fail = {2002}                                                           # AC-3
+code, sr = seerr_get(); assert code == 200 and [r["title"] for r in sr["failed"]] == ["TMDB 2002", "Ray Gunn"] and sr["error"] == "", sr
+FakeSeerr.lookup_fail = set(); app.TITLES.clear()
+assert post("api/secrets", {"seerrKey": "wrong-key"})["done"] == 1                                           # Seerr refuses the key
+code, sr = seerr_get(); assert code == 200 and sr["error"] and sr["failed"] == [] and len(sr["history"]) == 20 and LOGIN_KEY not in sr["error"], sr
+assert post("api/secrets", {"seerrKey": LOGIN_KEY})["done"] == 1
+hang = socket.socket(); hang.bind(("127.0.0.1", 0)); hang.listen(1)                                          # Seerr accepts the call and never answers
+hang_url = "http://127.0.0.1:%d" % hang.getsockname()[1]
+assert post("api/secrets", {"seerrUrl": hang_url})["done"] == 1
+t0 = time.time(); code, sr = seerr_get(); took = time.time() - t0
+assert code == 200 and sr["error"] and sr["failed"] == [] and len(sr["history"]) == 20 and took < 10, (took, sr)
+t0 = time.time(); allv = json.loads(get("api/all")[1]); took = time.time() - t0                                # AC-5: unreachable: null, never slow
+assert allv["seerr"]["failed"] is None and took < 3.8, (took, allv["seerr"])
+assert post("api/secrets", {"seerrUrl": "http://127.0.0.1:1"})["done"] == 1
+code, sr = seerr_get(); assert sr["error"] and sr["failed"] == [], sr
+assert json.loads(get("api/all")[1])["seerr"]["failed"] is None
+assert post("api/secrets", {"seerrUrl": base})["done"] == 1; hang.close()
+del FakeSeerr.calls[:]; app.SEERR_COUNT.clear()
+assert json.loads(get("api/all")[1])["seerr"]["failed"] == 2 and len(FakeSeerr.calls) == 1
+assert json.loads(get("api/all")[1])["seerr"]["failed"] == 2 and len(FakeSeerr.calls) == 1, "the count is cached for 60 s"
+assert json.loads(get("api/all")[1])["seerr"]["set"] is True
+FakeSeerr.retried.clear(); del FakeSeerr.calls[:]                                                            # AC-4
+assert app.read_json("seerr-retry.json", [])
+out = post("api/seerr-retry", {"id": 999}); posts = lambda: [c for c in FakeSeerr.calls if c[0] == "POST"]
+assert out["errors"] == ["That request is not in the failed list"] and out["done"] == 0 and not posts() and not FakeSeerr.retried, out
+out = post("api/seerr-retry", {"id": "abc"}); assert out["errors"] == ["That request is not in the failed list"] and not posts()
+out = post("api/seerr-retry", {"id": 57})
+assert out["done"] == 1 and FakeSeerr.retried == [57] and [c[1] for c in posts()] == ["/api/v1/request/57/retry"] and out["errors"] == [], out
+assert app.read_json("seerr-retry.json", [])[0]["how"] == "run now (request #57)"
+FakeSeerr.retried.clear(); out = post("api/seerr-retry", {})
+assert out["done"] == 2 and sorted(FakeSeerr.retried) == [57, 58] and app.read_json("seerr-retry.json", [])[0]["how"] == "run now"
+app.READ_ONLY = True; n = len(FakeSeerr.calls)                                                              # AC-7: preview lists, never retries
+code, sr = seerr_get(); assert code == 200 and [r["id"] for r in sr["failed"]] == [58, 57]
+assert post("api/seerr-retry", {"id": 57})["errors"] == ["preview mode: nothing was changed"] and not [c for c in FakeSeerr.calls[n:] if c[0] == "POST"]
+app.READ_ONLY = False
+responses.append(get("api/all")[1])
+assert all(LOGIN_KEY.encode() not in r and b"wrong-key" not in r for r in responses), "no key in any response"
+assert LOGIN_KEY not in app.read_log(5000) and "wrong-key" not in app.read_log(5000), "no key in the log"
+vd = tempfile.mkdtemp(); app.VERSION_FILE, app.BUILD_FILE = os.path.join(vd, "VERSION"), os.path.join(vd, "BUILD")   # AC-6
+open(app.VERSION_FILE, "w").write("1.1.0\n")
+assert json.loads(get("api/all")[1])["version"] == {"number": "1.1.0", "build": "", "deployed": ""}
+open(app.BUILD_FILE, "w").write("3f9c2a1 2026-12-20 09:14\n")
+assert json.loads(get("api/all")[1])["version"] == {"number": "1.1.0", "build": "3f9c2a1", "deployed": "2026-12-20 09:14"}
+app.VERSION_FILE = os.path.join(os.path.dirname(app.__file__), "VERSION")
+assert open(app.VERSION_FILE).read().strip() == "1.1.0" and json.loads(get("api/all")[1])["version"]["number"] == "1.1.0"
 assert post("api/secrets", {"clear": ["seerrKey"]})["done"] == 1 and app.secret("seerrKey") == ""
 fs.shutdown()
 srv.shutdown(); print("ALL TESTS PASSED")
