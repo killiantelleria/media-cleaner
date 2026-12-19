@@ -4,7 +4,7 @@ Drives the real page (app/ui.html, ui.css, ui.js) in a headless browser against 
 it serves the page files, stands in for the kNAS files (/_knas/*) and answers the /api/* calls with fixed JSON that follows
 the MC-UX-1 contract (seerr-requests, seerr.failed, version). No real app, no Seerr, no Plex, no secrets, no internet.
 One test per acceptance criterion of lane MCB-1 (AC-1 .. AC-8). Port: UI_TEST_PORT, default 8792."""
-import datetime as dt, json, os, re, sys, threading, traceback
+import datetime as dt, json, os, re, sys, threading, time, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__)); APP = os.path.join(HERE, "..", "app")
 try:
@@ -46,7 +46,8 @@ class Fake(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def send(self, body, ctype="application/json", code=200):
         b = body if isinstance(body, bytes) else body.encode()
-        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        try: self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        except ConnectionError: pass   # the test closed the page while a slow answer was pending
     def do_GET(self):
         p = self.path.split("?")[0]; S["gets"].append(p)
         files = {"/": ("ui.html", "text/html"), "/ui.css": ("ui.css", "text/css"), "/ui.js": ("ui.js", "text/javascript"), "/logo.svg": ("logo.svg", "image/svg+xml")}
@@ -56,7 +57,8 @@ class Fake(BaseHTTPRequestHandler):
         if p == "/_knas/theme.js": return self.send("", "text/javascript")
         if p == "/_knas/tokens.css": return self.send(TOKENS, "text/css")
         if p == "/_knas/kbar.css": return self.send(KBAR, "text/css")
-        if p == "/api/all": return self.send(json.dumps(all_json()))
+        if p == "/api/all":
+            time.sleep(S.get("allDelay", 0)); return self.send(json.dumps(all_json()))
         if p == "/api/log": return self.send("2026-12-19 08:00:00 INFO    start: port 8792\n2026-12-19 08:00:01 INFO    scan: tv 3 files", "text/plain")
         if p == "/api/split": return self.send(json.dumps({"items": [], "undo": None}))
         if p == "/api/art": return self.send(json.dumps({"poster": None, "title": "", "year": ""}))
@@ -70,6 +72,7 @@ class Fake(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}"); S["calls"].append((self.path, body))
         if self.path == "/api/seerr-retry":
+            time.sleep(S.get("retryDelay", 0))
             if "id" in body: S["failed"] = [r for r in S["failed"] if r["id"] != body["id"]]
             else: S["failed"] = []
             S["failedCount"] = len(S["failed"])
@@ -204,8 +207,10 @@ def t_fix_time(b):   # Seerr's createdAt is UTC: "3 h ago" must not depend on th
             S.clear(); fr = fresh(); fr["failed"][0]["created"] = ago(zone=zone, hours=3); fr["failed"][1]["created"] = ago(zone=zone, days=2)
             p = open_page(b, 1280, tz=tz); S.update(fr); p.click("#nav .nav:has-text('Settings')"); p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".rrow")
             t = p.inner_text("#content"); assert "3 h ago" in t and "2 days ago" in t, (tz, zone, t)
+    off = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=3) + dt.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%dT%H:%M:%S+05:30")
+    p = open_page(b, 1280, tz="Pacific/Auckland"); S["failed"][0]["created"] = off; p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".rrow"); assert "3 h ago" in p.inner_text(".rrow >> nth=0"), "an explicit +hh:mm offset is honoured"
     p = open_page(b, 1280, tz="Pacific/Auckland"); S["failed"][0]["created"] = "+2026-bad"; S["failed"][0].pop("requestedBy")
-    p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".rrow"); t = p.inner_text(".rrow >> nth=0"); assert "Requested by someone" in t and "NaN" not in t and "undefined" not in t, t
+    p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".rrow"); t = p.inner_text(".rrow >> nth=0"); assert "Requested by someone" in t and "NaN" not in t and "undefined" not in t and "2026-bad" not in t, t
 def t_fix_messages(b):
     p = open_page(b, 1280, secretsError="Seerr address must look like http://192.168.1.20:5055"); settings(p, "Connections"); p.fill("input[aria-label='Seerr API key']", "x"); p.click("#bar button:text-is('Save')")
     assert "Settings saved, connections not" in toast(p) and "must look like" in p.inner_text("#toast"); assert "Unsaved changes" in p.inner_text("#bar"), "stays unsaved when connections failed"
@@ -216,9 +221,16 @@ def t_fix_preview(b):
     p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".rrow"); assert p.locator(".rrow button").first.is_disabled()
 def t_fix_requests(b):
     p = open_page(b, 1280); p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".rrow"); assert p.locator("#content button:text-is('Retry schedule')").count() == 1
-    S["mode"] = "partial"   # a reply with no failed / history arrays must not break the page
     p = open_page(b, 1280, mode="partial"); p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".panel"); assert not p.errors, p.errors
-    assert "Nothing failed" in p.inner_text("#content") or "error" in p.inner_text("#content").lower()
+    assert "Nothing failed" in p.inner_text("#content")   # a reply with no failed / history arrays must not break the page
+def t_fix_slow_retry(b):   # Retry pressed, then the owner leaves while Seerr is slow: the new page keeps its own header
+    p = open_page(b, 1280); p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".rrow"); S["retryDelay"] = 1.5
+    p.locator(".rrow button:text-is('Retry')").first.click(); p.click("#nav .nav:has-text('Movies')"); p.wait_for_timeout(2500)
+    assert p.inner_text("#title") == "Movies" and p.locator("#hact button:text-is('Retry all')").count() == 0 and "Seerr requests that failed" not in p.inner_text("#sub"), (p.inner_text("#title"), p.inner_text("#sub"))
+    assert not p.errors, p.errors
+def t_fix_save_pending(b):   # after a good save the bar says All saved at once, even while /api/all is still slow
+    p = open_page(b, 1280); settings(p, "Cleaning"); p.click("label.opt:has-text('Extras') input"); S["allDelay"] = 2.5; p.click("#bar button:text-is('Save')")
+    p.wait_for_selector("#bar:has-text('All saved')", timeout=1500); assert p.locator("#bar button:text-is('Save')").is_enabled() and "Saving" not in p.inner_text("#bar"), p.inner_text("#bar")
 def main():
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Fake); threading.Thread(target=srv.serve_forever, daemon=True).start()
     failed = []
