@@ -33,7 +33,7 @@ S = fresh()
 def tv_file(p, g, size, cat): return {"path": p, "group": g, "year": "", "folder": "S01", "name": "S01/" + p.split("/")[-1], "size": size, "cat": cat}
 
 def all_json():
-    seerr = {"set": S["seerr"], "last": None, "next": "Sun 20 Dec, 08:00", "failed": S["failedCount"] if S["seerr"] else None}
+    seerr = {"set": S["seerr"], "last": S["history"][0], "next": "Sun 20 Dec, 08:00", "failed": S["failedCount"] if S["seerr"] else None}
     d = {"tv": [tv_file("media/tv/Show A/S01/readme.txt", "Show A", 10, "junk"), tv_file("media/tv/Show A/S01/x.nfo", "Show A", 10, "junk"), tv_file("media/tv/Show B/S01/ad.png", "Show B", 10, "image")],
          "movies": [], "junk": [], "disk": {"used": 10**12, "total": 2 * 10**12}, "readOnly": S["readOnly"], "settings": S["settings"], "runs": [],
          "plex": {"set": S["plex"]}, "conn": {"seerrUrl": "http://192.168.1.20:5055" if S["seerr"] else "", "seerrSet": S["seerr"], "plexUrl": "http://192.168.1.20:32400" if S["plex"] else "", "plexSet": S["plex"]},
@@ -57,6 +57,7 @@ class Fake(BaseHTTPRequestHandler):
         if p == "/_knas/kbar.css": return self.send(KBAR, "text/css")
         if p == "/api/all": return self.send(json.dumps(all_json()))
         if p == "/api/log": return self.send("2026-12-19 08:00:00 INFO    start: port 8792\n2026-12-19 08:00:01 INFO    scan: tv 3 files", "text/plain")
+        if p == "/api/split": return self.send(json.dumps({"items": [], "undo": None}))
         if p == "/api/art": return self.send(json.dumps({"poster": None, "title": "", "year": ""}))
         if p == "/api/seerr-requests":
             if not S["seerr"]: return self.send(json.dumps({"set": False, "on": False, "next": "", "failed": [], "history": S["history"], "error": ""}))
