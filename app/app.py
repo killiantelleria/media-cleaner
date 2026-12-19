@@ -323,11 +323,21 @@ def seerr_api(method, path, url=None, key=None, timeout=90):
         return json.loads(response.read(5 * MB) or b"{}")
 
 
+def seerr_error_text(e):
+    """Plain English for a failed call to Seerr: never the raw operating-system or Python text."""
+    if isinstance(e, urllib.error.HTTPError):
+        return "Seerr refused the key (%s)" % e.code if e.code in (401, 403) else "Seerr said %s" % e.code
+    reason = getattr(e, "reason", e)
+    if isinstance(e, TimeoutError) or isinstance(reason, TimeoutError) or "timed out" in str(reason):
+        return "Seerr took too long to answer"
+    return "Seerr did not answer (is it running? check the address)"
+
+
 def typed_or_saved(body, url_name, key_name, label):
     """The address and key to test: what is typed in the boxes, else what is saved. Returns (url, key, error)."""
     url = str(body.get(url_name) or "").strip().rstrip("/") or secret(url_name)
     key = str(body.get(key_name) or "").strip() or secret(key_name)
-    if not re.match(r"^https?://[^\s/]+(:\d{1,5})?$", url):
+    if not re.match(r"^https?://[^\s/]+(:\d{1,5})?(/\S*)?$", url):
         return "", "", "%s address must look like http://192.168.1.20:5055" % label
     if not key:
         return "", "", "%s key is empty" % label
@@ -342,10 +352,8 @@ def test_seerr(body):
         who = seerr_api("GET", "/auth/me", url, key)
         failed = len(seerr_api("GET", "/request?filter=failed&take=50", url, key).get("results", []))
         return {"done": 1, "errors": [], "who": who.get("displayName") or who.get("email") or "ok", "failed": failed}
-    except urllib.error.HTTPError as e:
-        return {"done": 0, "errors": ["Seerr answered, but refused the key (%s)" % e.code if e.code in (401, 403) else "Seerr answered with an error (%s)" % e.code]}
     except Exception as e:
-        return {"done": 0, "errors": ["Seerr did not answer: %s" % getattr(e, "reason", e)]}
+        return {"done": 0, "errors": [seerr_error_text(e)]}
 
 
 def test_plex(body):
@@ -361,8 +369,18 @@ def test_plex(body):
         return {"done": 0, "errors": ["Plex did not answer: %s" % getattr(e, "reason", e)]}
 
 
+def seerr_failed_page(timeout=90):
+    """(rows, total): the failed requests Seerr lists (50 at most) and how many there are in all. Also refreshes the badge count."""
+    data = seerr_api("GET", "/request?filter=failed&take=50&sort=added", timeout=timeout)
+    rows = [r for r in data.get("results", []) if isinstance(r, dict)]
+    total = (data.get("pageInfo") or {}).get("results")
+    total = total if isinstance(total, int) and not isinstance(total, bool) and total >= len(rows) else len(rows)
+    SEERR_COUNT["v"] = (secret("seerrUrl"), time.time(), total)
+    return rows, total
+
+
 def seerr_failed():
-    return [r for r in seerr_api("GET", "/request?filter=failed&take=50&sort=added").get("results", []) if isinstance(r, dict)]
+    return seerr_failed_page()[0]
 
 
 def retry_failed(how, only=None):
@@ -377,8 +395,10 @@ def retry_failed(how, only=None):
     if not RETRY_LOCK.acquire(blocking=False):
         entry["note"] = "a retry is already running"
         return entry
+    reached = False
     try:
         failed = seerr_failed()
+        reached = True
         if only is not None:
             failed = [r for r in failed if r.get("id") == only]
             if not failed:
@@ -392,18 +412,20 @@ def retry_failed(how, only=None):
                 seerr_api("POST", "/request/%d/retry" % int(r["id"]))
                 entry["retried"] += 1
             except Exception as e:
-                problems.append("#%s: %s" % (r.get("id"), e))
+                problems.append("#%s: %s" % (r.get("id"), seerr_error_text(e)))
             time.sleep(1)
         if failed:
             time.sleep(5)
-            entry["stillFailed"] = len(seerr_failed())
+            entry["stillFailed"] = seerr_failed_page()[1]
         entry["note"] = "; ".join(problems[:2])
     except Exception as e:
-        entry["note"] = "could not ask Seerr: %s" % e
-        log.warning("seerr retry: %s", e)
+        entry["note"] = seerr_error_text(e)
+        log.warning("seerr retry: %s", entry["note"])
+        SEERR_COUNT.clear()
+        if not reached:
+            return entry   # Seerr was never reached: no history row that reads "0 found, 0 sent again"
     finally:
         RETRY_LOCK.release()
-        SEERR_COUNT.clear()
     write_json("seerr-retry.json", [entry] + read_json("seerr-retry.json", [])[:19])
     return entry
 
@@ -451,13 +473,12 @@ def seerr_requests_view():
     if not is_set:
         return view
     try:
-        rows = seerr_api("GET", "/request?filter=failed&take=50&sort=added", timeout=5).get("results", [])
-    except urllib.error.HTTPError as e:
-        view["error"] = "Seerr refused the key (%s)" % e.code if e.code in (401, 403) else "Seerr answered with an error (%s)" % e.code
-        return view
+        rows, total = seerr_failed_page(timeout=5)
     except Exception as e:
-        view["error"] = "Seerr did not answer: %s" % getattr(e, "reason", e)
+        view["error"] = seerr_error_text(e)
         return view
+    if total > min(len(rows), 50):
+        view["total"] = total
     deadline = time.time() + 8   # titles get 8 s from here, on top of the list call
     rows = [r for r in rows if isinstance(r, dict)]
     rows = sorted(rows, key=lambda r: (str(r.get("createdAt") or ""), r.get("id") or 0), reverse=True)[:50]
@@ -488,11 +509,7 @@ def seerr_failed_count():
     hit = SEERR_COUNT.get("v")   # one snapshot: a retry may clear the cache at any moment
     if hit and hit[0] == url and time.time() - hit[1] < 60:
         return hit[2]
-    def ask():
-        data = seerr_api("GET", "/request?filter=failed&take=50", timeout=3)
-        total = (data.get("pageInfo") or {}).get("results")
-        return total if isinstance(total, int) and not isinstance(total, bool) else len(data.get("results", []))
-    done, count = within(3, ask)
+    done, count = within(3, lambda: seerr_failed_page(timeout=3)[1])
     fresh = (url, time.time(), count if done else None)
     SEERR_COUNT["v"] = fresh
     return fresh[2]

@@ -377,7 +377,7 @@ assert app.read_json("seerr-retry.json", []) == before_hist, "an attempt that ne
 assert post("api/seerr-test", {})["errors"] == [PLAIN]
 code, sr = seerr_get(); assert sr["error"] == PLAIN and "Errno" not in json.dumps(sr) and "WinError" not in json.dumps(sr), sr
 assert post("api/secrets", {"seerrUrl": base})["done"] == 1
-assert post("api/seerr-test", {"seerrUrl": base + "/seerr", "seerrKey": "k"})["errors"] == ["Seerr said 404"], "an address with a path is accepted, as in Save"
+assert post("api/seerr-test", {"seerrUrl": base + "/seerr", "seerrKey": ""})["errors"] == ["Seerr said 404"], "an address with a path is accepted, as in Save"
 FakeSeerr.extra = {"rows": [{"id": 100 + i, "type": "movie", "createdAt": "2026-12-01T00:00:00.000Z", "media": {"tmdbId": 5000 + i}} for i in range(49)], "page": {"pageInfo": {"results": 60}}}
 app.SEERR_COUNT.clear(); code, sr = seerr_get(); assert len(sr["failed"]) == 50 and sr["total"] == 60, sr.get("total")
 del FakeSeerr.calls[:]; assert json.loads(get("api/all")[1])["seerr"]["failed"] == 60 and not FakeSeerr.calls, "the list call refreshed the badge"
