@@ -6,7 +6,7 @@ addEventListener('unhandledrejection',e=>reportError('promise: '+(e.reason&&e.re
 const CATS={junk:['Junk files',1],image:['Loose images',1],sample:['Samples',1],folder:['Empty folders',1],dup:['Duplicates',0],parts:['Multi-part films',0],extra:['Extras',0],other:['Other files',0]};
 const ICON={tv:'<rect x="3" y="7" width="18" height="12" rx="2"/><path d="m8 3 4 4 4-4"/>',movies:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',junk:'<path d="M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3"/>',gear:'<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>',broom:'<path d="m19 4-7 7M9 10l5 5-3 6-8-8zM6 16l2-2"/>',x:'<path d="M6 6l12 12M18 6 6 18"/>',req:'<path d="M4 4v6h6M20 20v-6h-6"/><path d="M20 10A8 8 0 0 0 6 6L4 10M4 14a8 8 0 0 0 14 4l2-4"/>'};
 const svg=k=>'<svg viewBox="0 0 24 24">'+ICON[k]+'</svg>';
-const files=[]; let disk={used:0,total:1}, readOnly=false, prefs=null, runs=[], nextRun='', ignoredList=[], plexSet=false, conn={}, seerrInfo={}, versionInfo={}, reqData=null;
+const files=[]; let disk={used:0,total:1}, readOnly=false, prefs=null, runs=[], nextRun='', ignoredList=[], plexSet=false, conn={}, seerrInfo={}, versionInfo={}, reqLoaded=false, reqSeq=0;
 let tab='tv', cat=null, q='', openGroup=null;
 const picked=new Set();
 const safe=f=>!!CATS[f.cat]&&CATS[f.cat][1]===1;
@@ -26,7 +26,7 @@ const api=async(path,body)=>(await fetch('api/'+path,{method:'POST',headers:{'X-
 const LIBS=['tv','movies','junk'];
 function go(t){
  if(tab==='settings'&&dirty&&t!=='settings')return modal('Leave without saving?','The changes you made in Settings are not saved yet.','Leave','primary',()=>{dirty=false; go(t)});
- if(t==='organise')splitPlan=null; if(t==='settings'&&tab!=='settings'){draft=null;dirty=false;connDraft={}} if(t==='requests')reqData=null; tab=t;cat=null;closeDrawer();picked.clear(); if(t==='tv'||t==='movies')pickSafe(); render()}
+ if(t==='organise')splitPlan=null; if(t==='settings'&&tab!=='settings'){draft=null;dirty=false;connDraft={}} if(t==='requests')reqLoaded=false; tab=t;cat=null;closeDrawer();picked.clear(); if(t==='tv'||t==='movies')pickSafe(); render()}
 function renderNav(){
  $('nav').innerHTML='';
  const item=(k,label,icon,count,badge)=>{const b=h('button',{className:'nav'+(tab===k?' on':''),onclick:()=>go(k)}); b.innerHTML=svg(icon)+'<span>'+label+'</span>'+(count!=null?'<small'+(badge?' class="badge"':'')+'>'+count+'</small>':''); $('nav').append(b)};
@@ -38,8 +38,8 @@ function renderNav(){
 }
 // page header: extra buttons first, then Update Plex (only when Plex is set up), right next to the title
 function actions(...extra){
- const px=h('button',{className:'btn',textContent:'Update Plex',title:'Ask Plex to rescan its libraries',onclick:async()=>{px.disabled=true;
-  try{const r=await api('plex-scan'); toast(r.errors.length?r.errors[0]:'Plex is rescanning'+(r.done?' '+r.done+' libraries':''))}catch(e){toast('That did not work: '+e.message)} px.disabled=false}});
+ const px=h('button',{className:'btn',textContent:'Update Plex',title:'Ask Plex to rescan its libraries',disabled:readOnly,onclick:async()=>{px.disabled=true;
+  try{const r=await api('plex-scan'); toast(r.errors.length?r.errors[0]:'Plex is rescanning'+(r.done?' '+r.done+' libraries':''))}catch(e){toast('That did not work: '+e.message)} px.disabled=readOnly}});
  $('hact').replaceChildren(...extra,...(plexSet?[px]:[]))}
 function renderHead(){
  const all=inTab(); $('title').textContent={tv:'TV shows',movies:'Movies',junk:'Junk'}[tab]+(readOnly?' (preview, nothing can change)':'');
@@ -145,7 +145,7 @@ async function send(what,body,verb,undo){
  else if(what==='restore')mutate(f=>!(f.junked&&paths.has(f.path)&&!failed.has(f.path)));
  else if(what==='delete')mutate(f=>!f.junked);
  picked.clear(); if(tab==='tv'||tab==='movies')pickSafe(); render();
- toast(verb==='saved'&&!r.errors.length?'Settings saved':r.errors.length?r.done+' '+verb+'. '+r.errors[0]:r.done+' files '+verb, r.done&&!r.errors.length?undo:null);
+ toast(r.errors.length?r.done+' '+verb+'. '+r.errors[0]:r.done+' files '+verb, r.done&&!r.errors.length?undo:null);
  load(true)}  // the page already shows the result; the full scan only confirms it in the background
 const HELP={junk:['Junk file types','Text files, info files, links, torrents and system leftovers.'],image:['Loose images','Pictures that are not posters, fanart or episode thumbnails.'],sample:['Samples','Short preview videos named sample.'],folder:['Empty folders','Folders with nothing inside.'],extra:['Extras','Videos under 50 MB, such as deleted scenes.'],other:['Other files','Anything else: mp3, documents and so on.']};
 const STABS=[['cleaning','Cleaning','What counts as low risk, and when it gets cleaned on its own.'],['duplicates','Duplicates','Which copy to suggest keeping when a film or episode is there twice.'],['connections','Connections','How the cleaner talks to Seerr and Plex.'],['seerr','Seerr retry','Sending failed Seerr requests again once a day.'],['logs','Logs','What the cleaner did, kept 14 days.'],['about','About','Which version is running.']];
@@ -159,15 +159,15 @@ const num=(v,set,label)=>{const e=h('input',{type:'number',min:0,className:'fiel
 const cv=k=>connDraft[k]!==undefined?connDraft[k]:(k==='seerrUrl'||k==='plexUrl'?conn[k]||'':'');
 function saveBar(){
  const bar=$('bar'); bar.className='bar sbar'; bar.style.display='';
- bar.replaceChildren(h('p',{},h('b',{className:dirty?'dirty':'',textContent:dirty?'Unsaved changes':'All saved'})),h('button',{className:'btn primary',textContent:saving?'Saving...':'Save',disabled:saving,onclick:saveAll}))}
+ bar.replaceChildren(h('p',{},h('b',{className:dirty?'dirty':'',textContent:dirty?'Unsaved changes':'All saved'}),readOnly?h('small',{textContent:'  Preview: nothing can be saved'}):''),h('button',{className:'btn primary',textContent:saving?'Saving...':'Save',disabled:saving||readOnly,onclick:saveAll}))}
 async function saveAll(){
  if(saving)return; saving=true; saveBar(); const errs=[], did=[];
  try{
-  let r=await api('settings',draft); errs.push(...(r.errors||[])); if(!errs.length)did.push('settings');
+  let r=await api('settings',draft); errs.push(...(r.errors||[])); if(!errs.length){did.push('settings'); prefs=JSON.parse(JSON.stringify(draft))}
   if(!errs.length&&Object.keys(connDraft).length){r=await api('secrets',{seerrUrl:cv('seerrUrl'),seerrKey:cv('seerrKey'),plexUrl:cv('plexUrl'),plexToken:cv('plexToken')}); errs.push(...(r.errors||[])); if(!errs.length)did.push('connections')}
  }catch(e){errs.push('That did not work: '+e.message)}
  saving=false;
- if(errs.length){toast(errs[0]); saveBar(); return}
+ if(errs.length){toast((did.length?'Settings saved, connections not: ':'')+errs[0]); saveBar(); return}
  toast('Saved: '+did.join(' and ')); draft=null; dirty=false; connDraft={};
  try{await load(true)}catch(e){render()}}
 function connButtons(){
@@ -196,7 +196,7 @@ function duplicatesTab(s,p){
  const again=()=>{touch(); renderSettings()};
  p.append(h('h3',{textContent:'Which copy to suggest keeping'}));
  const presets=h('div',{className:'inline'},h('small',{textContent:'Presets: '}),
-  h('button',{className:'btn',textContent:'Smaller files',onclick:()=>{s.dupGood=[1080,720]; s.dupSource=true; s.dupHevc=true; s.dupSize='smaller'; again()}}),
+  h('button',{className:'btn',textContent:'Save space',onclick:()=>{s.dupGood=[1080,720]; s.dupSource=true; s.dupHevc=true; s.dupSize='smaller'; again()}}),
   h('button',{className:'btn',textContent:'Best quality',onclick:()=>{s.dupGood=[]; s.dupSource=true; s.dupHevc=true; s.dupSize='larger'; again()}}));
  const res=h('div',{className:'inline'},h('span',{textContent:'Good enough (all equal):'}));
  [2160,1080,720,480].forEach(r=>{const c=h('input',{type:'checkbox',checked:s.dupGood.includes(r),ariaLabel:r+'p'}); c.onchange=()=>{s.dupGood=c.checked?[...new Set([...s.dupGood,r])].sort((a,b)=>b-a):s.dupGood.filter(x=>x!==r); touch()}; res.append(h('label',{className:'chk'},c,r===2160?'4K':r+'p'))});
@@ -260,7 +260,8 @@ async function joinParts(items){
   if(r.errors.length){toast(r.errors[0]);return}
   const tick=async()=>{const js=await (await fetch('api/jobs')).json(); const j=js[js.length-1];
     if(j.status==='running'){toast('Joining... '+j.progress+'%'); setTimeout(tick,3000)} else {toast(j.msg); load()}}; tick()}
-const REL=(s)=>{const t=new Date(s).getTime(); if(!t)return s||''; const m=Math.floor((Date.now()-t)/60000); return m<1?'just now':m<60?m+' min ago':m<1440?Math.floor(m/60)+' h ago':Math.floor(m/1440)+(m<2880?' day ago':' days ago')};
+const REL=(s)=>{const t=new Date(/(Z|[+-]\d\d:?\d\d)$/i.test(String(s))?s:s+'Z').getTime();   // Seerr's time is UTC; a string with no zone is read as UTC too
+ if(!t)return s||''; const m=Math.floor((Date.now()-t)/60000); return m<1?'just now':m<60?m+' min ago':m<1440?Math.floor(m/60)+' h ago':Math.floor(m/1440)+(m<2880?' day ago':' days ago')};
 async function retryRequests(id){
  document.querySelectorAll('#content .rrow button,#hact button').forEach(b=>b.disabled=true);
  let r; try{r=await api('seerr-retry',id==null?{}:{id})}catch(e){toast('That did not work: '+e.message); return renderRequests(true)}
@@ -269,18 +270,18 @@ async function renderRequests(quiet){
  $('title').textContent='Requests'+(readOnly?' (preview, nothing can change)':''); $('sub').textContent='Seerr requests that failed, and when they are sent again.'; $('filters').replaceChildren();
  const all=h('button',{className:'btn primary',textContent:'Retry all',disabled:true,onclick:()=>retryRequests(null)}); actions(all);
  if(!quiet)$('content').innerHTML='<div class="empty"><b>Asking Seerr</b>This can take a few seconds.</div>';
- let d; try{d=await (await fetch('api/seerr-requests')).json()}catch(e){d={set:true,failed:[],history:[],next:'',error:'The cleaner did not answer: '+e.message}}
- if(tab!=='requests')return;
- reqData=d; if(d.set&&!d.error){seerrInfo.failed=d.failed.length; renderNav()}
+ const seq=++reqSeq; let d; try{d=await (await fetch('api/seerr-requests')).json()}catch(e){d={set:true,next:'',error:'The cleaner did not answer: '+e.message}}
+ if(tab!=='requests'||seq!==reqSeq)return;   // the page moved on, or a newer answer is coming
+ d.failed=d.failed||[]; d.history=d.history||[]; reqLoaded=true; if(d.set&&!d.error){seerrInfo.failed=d.failed.length; renderNav()}
  all.disabled=readOnly||!d.failed.length;
  const p=h('div',{className:'panel'}); p.append(h('h3',{textContent:'Failed requests'+(d.failed.length?' ('+d.failed.length+')':'')}));
  if(!d.set)p.append(h('div',{className:'empty'},h('b',{textContent:'Seerr is not connected'}),'Add the Seerr address and key under Connections.'));
  else if(d.error)p.append(h('div',{className:'empty alert'},h('b',{textContent:'Seerr returned an error'}),d.error));
  else if(!d.failed.length)p.append(h('div',{className:'empty'},h('b',{textContent:'Nothing failed'}),'Every request Seerr knows about went through.'));
- else d.failed.forEach(f=>p.append(h('div',{className:'rrow'},h('div',{},h('b',{textContent:f.title+(f.year?' ('+f.year+')':'')}),h('span',{className:'tag',textContent:f.type==='tv'?'TV':'Movie'}),h('small',{textContent:'Requested by '+f.requestedBy+', '+REL(f.created)})),
+ else d.failed.forEach(f=>p.append(h('div',{className:'rrow'},h('div',{},h('b',{textContent:f.title+(f.year?' ('+f.year+')':'')}),h('span',{className:'tag',textContent:f.type==='tv'?'TV':'Movie'}),h('small',{textContent:'Requested by '+(f.requestedBy||'someone')+', '+REL(f.created)})),
   h('button',{className:'btn',textContent:'Retry',ariaLabel:'Retry '+f.title,disabled:readOnly,onclick:()=>retryRequests(f.id)}))));
  p.append(h('h3',{textContent:'Next run'}),h('p',{className:'sub',textContent:d.next?'Next automatic retry: '+d.next+'.':d.set?'Automatic retry is off.':'Not connected, so nothing is retried.'}),
-  h('div',{className:'inline'},h('button',{className:'btn',textContent:'Retry settings',onclick:()=>{sTab=d.set?'seerr':'connections'; go('settings')}})));
+  h('div',{className:'inline'},h('button',{className:'btn',textContent:'Retry schedule',onclick:()=>{sTab=d.set?'seerr':'connections'; go('settings')}})));
  p.append(h('h3',{textContent:'Last runs'})); if(!d.history.length)p.append(h('p',{className:'sub',textContent:'No retry has run yet.'}));
  d.history.forEach(r=>p.append(h('div',{className:'opt'},h('div',{},h('b',{textContent:r.when+', '+r.how}),h('small',{textContent:r.found+' failed, '+r.retried+' sent again, '+r.stillFailed+' still failed. '+(r.note||'')})))));
  $('content').replaceChildren(p)}
@@ -309,7 +310,7 @@ async function renderOrganise(){
       list.forEach(i=>{const c=h('input',{type:'checkbox',checked:splitSel.has(i.id),disabled:!!i.blocked,ariaLabel:i.film}); c.onchange=()=>{c.checked?splitSel.add(i.id):splitSel.delete(i.id); renderOrganise()};
         p.append(h('label',{className:'opt'},c,h('div',{},h('b',{textContent:i.film}),h('small',{textContent:i.files.map(f=>f.from.split('/').pop()).join('  +  ')+(i.blocked?'   BLOCKED: '+i.blocked:'')})),h('small',{textContent:sz(i.size)})))})})}
   $('content').replaceChildren(p)}
-function render(){renderNav(); document.querySelector('.search').hidden=!LIBS.includes(tab); if(tab==='organise'){$('bar').style.display='none'; return renderOrganise()} if(tab==='settings')return renderSettings(); if(tab==='requests'){$('bar').style.display='none'; return renderRequests(!!reqData)}
+function render(){renderNav(); document.querySelector('.search').hidden=!LIBS.includes(tab); if(tab==='organise'){$('bar').style.display='none'; return renderOrganise()} if(tab==='settings')return renderSettings(); if(tab==='requests'){$('bar').style.display='none'; return renderRequests(reqLoaded)}
  $('bar').className='bar'; $('bar').style.display=''; renderHead();renderGrid();renderBar();renderDrawer()}
 $('q').oninput=e=>{q=e.target.value.trim().toLowerCase();render()};
 $('scrim').onclick=closeDrawer;

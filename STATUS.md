@@ -68,6 +68,15 @@ Stub caveat: the kNAS tokens, kbar and knas.js are my stand-ins (a plain black 8
 - 1280-header-tv / 390-header-tv: "TV shows" with "Update Plex" right after the title; no Update Plex in the menu; at 390 the menu is a sideways-scrolling row; the library grid and the Clean bar look as before.
 - Not looked at: the Junk, Movies and Organise pages in screenshots (only exercised by the tests and the real-app smoke run), light/dark real kNAS themes.
 
+## Fix round (review of 66f2ad3: CHANGES NEEDED), test commit 9f95076 before the fix commit
+- Time: `REL` reads Seerr's UTC `created` (with Z; a string without a zone is read as UTC). Test t_fix_time runs Auckland, Los Angeles and UTC, with and without Z.
+  RED: python tests/test_ui.py -> exit 1: t_fix_time AssertionError ('Pacific/Auckland', False, '... Requested by killiantelleria, 16 h ago ...')
+  GREEN: python tests/test_ui.py -> exit 0 (ok t_fix_time)
+- Key leak check: the fake /api/all now carries conn.seerrKey and conn.plexToken (key-shaped); t_ac8 asserts the value is in no text, HTML, input value or placeholder on any Settings tab or the Requests page. This is a guard, it was green from the start; mutation proof: prefilling the key box made t_ac8 (and t_ac5) fail, then restored.
+- Also (each with a test, red first): save message "Settings saved, connections not: ..." and the bar stays unsaved (t_fix_messages); preview mode disables Save, Update Plex and Retry (t_fix_preview, uses `readOnly` from /api/all); "Retry schedule" label, reply without failed/history tolerated (t_fix_requests); missing requestedBy shows "someone" (t_fix_time); search input 44 px at 390 (t_ac7 red on `INPUT:Search` 22 px).
+- No test: prefs=draft before load, the older-response guard (request counter), dead `saved` branch in send(), dead aside h5 css, reqData -> boolean `reqLoaded`.
+- Scope answers applied: "Save space" label restored; test regex now ^Save$|^Saving.
+
 ## Real-app smoke (scratch-MCB-1/smoke.py, app.py from this worktree on 8792, fake files, stopped afterwards)
 Menu without Requests (Seerr not set), 1 show poster, clean moved 2 files to Junk, Junk restore put them back, Organise opened, ticking Extras and Save wrote `settings.json` low.extra true, About with the old backend says "Version unknown" (no `version` yet), Seerr retry tab says to add Seerr first, no page errors. Joining parts, Plex and Seerr were not exercised against anything real.
 
