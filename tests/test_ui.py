@@ -26,7 +26,9 @@ def fresh():
             "failed": [{"id": 57, "title": "Ray Gunn", "year": "2026", "type": "movie", "requestedBy": "killiantelleria", "created": ago(hours=3)},
                        {"id": 58, "title": "Orbit Crew", "year": "2024", "type": "tv", "requestedBy": "ana", "created": ago(days=2)}],
             "history": [{"when": "2026-12-19 08:00", "how": "schedule", "found": 2, "retried": 2, "stillFailed": 0, "note": ""},
-                        {"when": "2026-12-18 08:00", "how": "run now (request #51)", "found": 1, "retried": 0, "stillFailed": 1, "note": "Seerr said no"}],
+                        {"when": "2026-12-18 08:00", "how": "run now (request #51)", "found": 1, "retried": 0, "stillFailed": 1, "note": "Seerr said no"},
+                        {"when": "2026-12-17 08:00", "how": "run now", "found": 1, "retried": 1, "stillFailed": 5, "note": ""},
+                        {"when": "2026-12-16 08:00", "how": "schedule", "ok": False, "found": 0, "retried": 0, "stillFailed": 0, "note": "Seerr did not answer"}],
             "settings": {"low": {"junk": True, "image": True, "sample": True, "folder": True, "extra": False, "other": False}, "extensions": [".nfo", ".txt"], "keep": [],
                          "schedule": {"on": False, "every": "weekly", "day": 6, "time": "05:00"}, "purgeDays": 0, "limit": 2000, "plexTrash": True, "plexAuto": True,
                          "seerrRetry": {"on": True, "time": "08:00"}, "dupGood": [720, 1080], "dupSource": True, "dupHevc": True, "dupSize": "smaller"}}
@@ -60,19 +62,24 @@ class Fake(BaseHTTPRequestHandler):
         if p == "/api/all":
             time.sleep(S.get("allDelay", 0)); return self.send(json.dumps(all_json()))
         if p == "/api/log": return self.send("2026-12-19 08:00:00 INFO    start: port 8792\n2026-12-19 08:00:01 INFO    scan: tv 3 files", "text/plain")
-        if p == "/api/split": return self.send(json.dumps({"items": [], "undo": None}))
+        if p == "/api/split":
+            items = [{"id": "a", "collection": "Coll", "film": "Alpha (2001)", "files": [{"from": "media/movies/Coll/Alpha.mkv"}], "size": 4 * 10**8, "blocked": ""}] if S.get("split") else []
+            return self.send(json.dumps({"items": items, "undo": None}))
         if p == "/api/art": return self.send(json.dumps({"poster": None, "title": "", "year": ""}))
         if p == "/api/seerr-requests":
             if not S["seerr"]: return self.send(json.dumps({"set": False, "on": False, "next": "", "failed": [], "history": S["history"], "error": ""}))
-            err = "Seerr said 401 (check the API key)" if S["mode"] == "error" else ""
+            err = {"error": "Seerr said 401 (check the API key)", "slow": "Seerr did not answer in 8 s", "toolong": "Seerr took too long to answer"}.get(S["mode"], "")
             if S["mode"] == "partial": return self.send(json.dumps({"set": True, "on": True, "next": ""}))
-            failed = [] if S["mode"] in ("empty", "error") else S["failed"]
-            return self.send(json.dumps({"set": True, "on": True, "next": "Sun 20 Dec, 08:00", "failed": failed, "history": S["history"], "error": err}))
+            failed = [] if S["mode"] in ("empty", "error", "slow", "toolong") else S["failed"]
+            out = {"set": True, "on": True, "next": "Sun 20 Dec, 08:00", "failed": failed, "history": S["history"], "error": err}
+            if "total" in S: out["total"] = S["total"]
+            return self.send(json.dumps(out))
         self.send("not found", "text/plain", 404)
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}"); S["calls"].append((self.path, body))
         if self.path == "/api/seerr-retry":
             time.sleep(S.get("retryDelay", 0))
+            if S.get("retryFail"): return self.send(json.dumps({"done": 0, "stillFailed": len(S["failed"]), "errors": []}))
             if "id" in body: S["failed"] = [r for r in S["failed"] if r["id"] != body["id"]]
             else: S["failed"] = []
             S["failedCount"] = len(S["failed"])
@@ -89,11 +96,11 @@ LABELS = ["TV shows", "Movies", "Junk", "Organise", "Requests", "Settings"]
 TABS = ["Cleaning", "Duplicates", "Connections", "Seerr retry", "Logs", "About"]
 TABBAR = ".tabs [role=tab]"
 
-def open_page(browser, width, tz=None, **state):
+def open_page(browser, width, tz=None, hash="", **state):
     S.clear(); S.update(fresh()); S.update(state)
     ctx = browser.new_context(viewport={"width": width, "height": 844 if width < 700 else 900}, timezone_id=tz)   # no touch: the strictest case for the 44 px rule
     ctx.set_default_timeout(8000); page = ctx.new_page(); errors = []; page.on("pageerror", lambda e: errors.append(str(e))); page.errors = errors
-    page.goto(BASE); page.wait_for_selector("#nav .nav"); page.wait_for_selector(".poster")
+    page.goto(BASE + hash); page.wait_for_selector("#nav .nav"); page.wait_for_selector(".tabs" if hash == "#settings" else ".poster")
     return page
 def nav_labels(page): return page.eval_on_selector_all("#nav .nav", "els=>els.map(e=>e.querySelector('span').textContent)")
 def settings(page, tab="Cleaning"):
@@ -103,6 +110,8 @@ def no_h_scroll(page): return page.evaluate("document.documentElement.scrollWidt
 def short_controls(page):
     return page.evaluate("""()=>[...document.querySelectorAll('button,a.btn,[role=tab],select,input.field,summary,.search input')].filter(e=>e.offsetParent&&!e.closest('[hidden]')).map(e=>[e.tagName+':'+(e.textContent||e.ariaLabel||'').trim().slice(0,30),e.getBoundingClientRect().height]).filter(([n,h])=>h<43.5)""")
 
+def small_hits(page):   # every visible tick box must sit in a 44 px hit area (its label or the card's .pick), not just its 22 px square
+    return page.evaluate("""()=>[...document.querySelectorAll('input[type=checkbox]')].filter(e=>e.offsetParent).map(e=>{const h=e.closest('label,.pick')||e,r=h.getBoundingClientRect();return [e.ariaLabel||'?',h===e?'bare':h.className,Math.round(r.width),Math.round(r.height)]}).filter(([n,k,w,h])=>w<43.5||h<43.5)""")
 def t_ac1(b):
     for w in (1280, 390):
         p = open_page(b, w)
@@ -181,6 +190,9 @@ def t_ac7(b):
         p.click(TABBAR + ":text-is('%s')" % tab); p.wait_for_selector(".panel"); p.wait_for_timeout(150)
         assert no_h_scroll(p), tab + " scrolls sideways"; assert not short_controls(p), (tab, short_controls(p))
     ov = p.evaluate("(()=>{const t=document.querySelector('.tabs');return [getComputedStyle(t).overflowX,t.scrollWidth>t.clientWidth]})()"); assert ov == ["auto", True], ov
+    assert not small_hits(p), small_hits(p)   # settings toggles
+    p = open_page(b, 390); assert not small_hits(p), ("cards", small_hits(p)); p.click(".poster .open >> nth=0"); p.wait_for_selector("#drawer.show"); assert not small_hits(p), ("drawer", small_hits(p)); p.click("#drawer button:text-is('Close')")
+    p = open_page(b, 390, split=True); p.click("#nav .nav:has-text('Organise')"); p.wait_for_selector("#content .panel .opt"); assert not small_hits(p), ("organise", small_hits(p))
     q = open_page(b, 1280); q.click("#nav .nav:has-text('Settings')"); q.click(TABBAR + ":text-is('Connections')"); assert no_h_scroll(q)
     assert q.evaluate("(()=>{const r=document.querySelector('.panel').getBoundingClientRect();return r.width<=760.5})()")
 def t_ac8(b):
@@ -231,6 +243,33 @@ def t_fix_slow_retry(b):   # Retry pressed, then the owner leaves while Seerr is
 def t_fix_save_pending(b):   # after a good save the bar says All saved at once, even while /api/all is still slow
     p = open_page(b, 1280); settings(p, "Cleaning"); p.click("label.opt:has-text('Extras') input"); S["allDelay"] = 2.5; p.click("#bar button:text-is('Save')")
     p.wait_for_selector("#bar:has-text('All saved')", timeout=1500); assert p.locator("#bar button:text-is('Save')").is_enabled() and "Saving" not in p.inner_text("#bar"), p.inner_text("#bar")
+def t_r3_feedback(b):
+    p = open_page(b, 1280); p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".rrow"); S["retryDelay"] = 1.5
+    p.locator(".rrow button:text-is('Retry')").first.click()
+    assert p.locator(".rrow button:text-is('Sending...')").count() == 1 and p.locator("#hact button:text-is('Retry all')").is_disabled(), "pressed button says Sending..."
+    assert "This can take a few seconds per request" in p.inner_text("#content")
+    t = toast(p); assert t == "Sent again", t
+    p.wait_for_selector(".rrow button:text-is('Retry')"); assert "few seconds per request" not in p.inner_text("#content"), "note gone after the reload"
+    p.evaluate("document.getElementById('toast').classList.remove('show')"); p.click("#hact button:text-is('Retry all')"); assert p.locator("#hact button:text-is('Sending all...')").count() == 1; t = toast(p); assert t.startswith("Sent again: 1"), t
+    S["failed"] = fresh()["failed"]; S["retryFail"] = True; p.click("#nav .nav:has-text('Movies')"); p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".rrow"); p.evaluate("document.getElementById('toast').classList.remove('show')")
+    p.locator(".rrow button:text-is('Retry')").first.click(); t = toast(p); assert t == "Could not send request again", t
+    hist = p.inner_text("#content"); assert "found 2, sent again 2" in hist and "Could not reach Seerr" in hist, hist
+    rows = [r for r in p.locator(".opt").all_inner_texts()]; r3 = [r for r in rows if "2026-12-17" in r][0]; assert "found 1, sent again 1" in r3 and "still failed" not in r3, r3
+    assert "still failed" in [r for r in rows if "2026-12-18" in r][0]
+def t_r3_errorbox(b):
+    for mode, head in (("error", "Seerr returned an error"), ("slow", "Seerr did not answer"), ("toolong", "Seerr did not answer")):
+        p = open_page(b, 1280, mode=mode); p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".alert"); assert p.inner_text(".alert b") == head, (mode, p.inner_text(".alert b"))
+    n = S["gets"].count("/api/seerr-requests"); S["mode"] = "failed"; p.click(".alert button:text-is('Try again')"); p.wait_for_selector(".rrow"); assert S["gets"].count("/api/seerr-requests") > n and p.locator(".alert").count() == 0
+def t_r3_total(b):
+    p = open_page(b, 1280, total=120); p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".rrow"); assert "Showing 2 of 120 failed requests" in p.inner_text("#content")
+    p = open_page(b, 1280); p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".rrow"); assert "Showing" not in p.inner_text("#content")
+    p = open_page(b, 1280, total=2); p.click("#nav .nav:has-text('Requests')"); p.wait_for_selector(".rrow"); assert "Showing" not in p.inner_text("#content")
+def t_r3_menu(b):
+    p = open_page(b, 390); fade = p.evaluate("(()=>{const a=document.getElementById('nav');return [a.classList.contains('more'),getComputedStyle(a,'::after').content,a.scrollWidth>a.clientWidth]})()"); assert fade[0] and fade[1] != "none" and fade[2], fade
+    p = open_page(b, 390, hash="#settings"); p.wait_for_timeout(300)
+    vis = p.evaluate("(()=>{const a=document.getElementById('nav').getBoundingClientRect(),n=document.querySelector('#nav .nav.on').getBoundingClientRect();return [n.left>=a.left-1,n.right<=a.right+1,document.querySelector('#nav .nav.on span').textContent]})()"); assert vis == [True, True, "Settings"], vis
+    p.evaluate("document.getElementById('nav').scrollLeft=9999"); p.wait_for_timeout(100); assert not p.evaluate("document.getElementById('nav').classList.contains('more')"), "no fade once scrolled to the end"
+    q = open_page(b, 1280); assert not q.evaluate("document.getElementById('nav').classList.contains('more')")
 def main():
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Fake); threading.Thread(target=srv.serve_forever, daemon=True).start()
     failed = []
@@ -238,7 +277,7 @@ def main():
         with sync_playwright() as pw:
             b = pw.chromium.launch(executable_path=os.environ.get("PW_CHROMIUM") or None)   # PW_CHROMIUM: path of an already installed chrome.exe
             for name, fn in list(globals().items()):
-                if not name.startswith(("t_ac", "t_fix")): continue
+                if not name.startswith(("t_ac", "t_fix", "t_r3")): continue
                 try: fn(b); print("ok   ", name)
                 except Exception as e: failed.append(name); print("FAIL ", name, "-", type(e).__name__, str(e).splitlines()[0][:300] if str(e) else traceback.format_exc().splitlines()[-3])
             b.close()
