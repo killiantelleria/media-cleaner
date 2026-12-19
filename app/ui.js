@@ -27,14 +27,19 @@ const LIBS=['tv','movies','junk'];
 function go(t){
  if(tab==='settings'&&dirty&&t!=='settings')return modal('Leave without saving?','The changes you made in Settings are not saved yet.','Leave','primary',()=>{dirty=false; go(t)});
  if(t==='organise')splitPlan=null; if(t==='settings'&&tab!=='settings'){draft=null;dirty=false;connDraft={}} if(t==='requests')reqLoaded=false; tab=t;cat=null;closeDrawer();picked.clear(); if(t==='tv'||t==='movies')pickSafe(); render()}
+const navFade=()=>{const n=$('nav'); n.classList.toggle('more',n.scrollWidth>n.clientWidth+n.scrollLeft+2)};
+addEventListener('resize',()=>navFade()); 
 function renderNav(){
- $('nav').innerHTML='';
+ const nav=$('nav'), sl=nav.scrollLeft; nav.innerHTML='';
  const item=(k,label,icon,count,badge)=>{const b=h('button',{className:'nav'+(tab===k?' on':''),onclick:()=>go(k)}); b.innerHTML=svg(icon)+'<span>'+label+'</span>'; if(count!=null)b.append(h('small',{className:badge?'badge':'',textContent:count})); $('nav').append(b)};
  [['tv','TV shows'],['movies','Movies'],['junk','Junk']].forEach(([k,t])=>item(k,t,k,files.filter(f=>k==='junk'?f.junked:(!f.junked&&f.lib===k)).length));
  item('organise','Organise','movies');
  if(seerrInfo.set)item('requests','Requests','req',seerrInfo.failed>0?seerrInfo.failed:null,true);
  item('settings','Settings','gear');
  $('nav').insertAdjacentHTML('beforeend','<div class="disk">Media disk<div class="meter"><i style="width:'+Math.round(100*disk.used/disk.total)+'%"></i></div>'+Math.round(100*disk.used/disk.total)+' % used · '+((disk.total-disk.used)/1e12).toFixed(1)+' TB free</div>');
+ nav.scrollLeft=sl; const on=nav.querySelector('.nav.on');   // keep the strip where it was, but bring the active item into view
+ if(on&&(on.offsetLeft<nav.scrollLeft||on.offsetLeft+on.offsetWidth>nav.scrollLeft+nav.clientWidth))nav.scrollLeft=on.offsetLeft-(nav.clientWidth-on.offsetWidth)/2;
+ navFade()
 }
 // page header: extra buttons first, then Update Plex (only when Plex is set up), right next to the title
 function actions(...extra){
@@ -86,7 +91,7 @@ function renderDrawer(){
  const close=h('button',{className:'close',ariaLabel:'Close',onclick:closeDrawer}); close.innerHTML=svg('x');
  const body=h('div',{className:'body'});
  Object.entries(CATS).forEach(([k,[label,ok]])=>{const items=list.filter(f=>f.cat===k); if(!items.length)return;
-  const sect=h('section',{className:'sect'},h('h3',{},check(items,'Tick all '+label),label,h('small',{textContent:items.length+', '+sz(total(items))})));
+  const sect=h('section',{className:'sect'},h('h3',{},h('label',{className:'hit'},check(items,'Tick all '+label)),label,h('small',{textContent:items.length+', '+sz(total(items))})));
   if(k==='dup')dupRows(sect,items); else items.sort((a,b)=>b.size-a.size).forEach(f=>{const c=check([f],'Tick '+f.name); const row=h('label',{className:'row'+(picked.has(f.id)?' sel':'')},c,h('span',{textContent:f.name}),h('small',{textContent:sz(f.size)})); sect.append(row)});
   if(k==='dup')sect.append(h('p',{className:'hint',textContent:'Tick the copy you want to remove, or use "Keep all, never show again" when each copy is wanted (alternative ending, director cut). You can undo it from the message that appears.'}));
   if(k==='parts'){const jb=h('button',{className:'btn primary',textContent:'Join these '+items.length+' parts into one file',disabled:readOnly,onclick:()=>joinParts(items)}); sect.append(h('div',{className:'hint'},jb),h('p',{className:'hint',textContent:'Joins without re-encoding, checks the length, then moves the parts to Junk. Takes a few minutes for a big film.'}))}
@@ -262,14 +267,17 @@ async function joinParts(items){
     if(j.status==='running'){toast('Joining... '+j.progress+'%'); setTimeout(tick,3000)} else {toast(j.msg); load()}}; tick()}
 const REL=(s)=>{const t=new Date(/(Z|[+-]\d\d:?\d\d)$/i.test(String(s))?s:s+'Z').getTime();   // Seerr's time is UTC; a string with no zone is read as UTC too
  if(!t)return ''; const m=Math.floor((Date.now()-t)/60000); return m<1?'just now':m<60?m+' min ago':m<1440?Math.floor(m/60)+' h ago':Math.floor(m/1440)+(m<2880?' day ago':' days ago')};
-async function retryRequests(id){
+async function retryRequests(id,btn){
+ const one=id!=null;
  document.querySelectorAll('#content .rrow button,#hact button').forEach(b=>b.disabled=true);
- let r; try{r=await api('seerr-retry',id==null?{}:{id})}catch(e){toast('That did not work: '+e.message); return tab==='requests'?renderRequests(true):undefined}
- toast(r.errors.length?r.errors[0]:'Sent again: '+r.done+'. Still failed: '+r.stillFailed); if(tab==='requests')renderRequests(true)}
+ if(btn)btn.textContent=one?'Sending...':'Sending all...';
+ const note=$('content').querySelector('.panel'); if(note)note.prepend(h('p',{className:'sub sendnote',textContent:'This can take a few seconds per request'}));
+ let r; try{r=await api('seerr-retry',one?{id}:{})}catch(e){toast('That did not work: '+e.message); return tab==='requests'?renderRequests(true):undefined}
+ toast(one?(r.done>0&&!r.errors.length?'Sent again':'Could not send request again'):r.errors.length?r.errors[0]:'Sent again: '+r.done+'. Still failed: '+r.stillFailed); if(tab==='requests')renderRequests(true)}
 async function renderRequests(quiet){
  if(tab!=='requests')return;   // never write a header for a page the owner already left
  $('title').textContent='Requests'+(readOnly?' (preview, nothing can change)':''); $('sub').textContent='Seerr requests that failed, and when they are sent again.'; $('filters').replaceChildren();
- const all=h('button',{className:'btn primary',textContent:'Retry all',disabled:true,onclick:()=>retryRequests(null)}); actions(all);
+ const all=h('button',{className:'btn primary',textContent:'Retry all',disabled:true,onclick:()=>retryRequests(null,all)}); actions(all);
  if(!quiet)$('content').innerHTML='<div class="empty"><b>Asking Seerr</b>This can take a few seconds.</div>';
  const seq=++reqSeq; let d; try{d=await (await fetch('api/seerr-requests')).json()}catch(e){d={set:true,next:'',error:'The cleaner did not answer: '+e.message}}
  if(tab!=='requests'||seq!==reqSeq)return;   // the page moved on, or a newer answer is coming
@@ -277,14 +285,14 @@ async function renderRequests(quiet){
  all.disabled=readOnly||!d.failed.length;
  const p=h('div',{className:'panel'}); p.append(h('h3',{textContent:'Failed requests'+(d.failed.length?' ('+d.failed.length+')':'')}));
  if(!d.set)p.append(h('div',{className:'empty'},h('b',{textContent:'Seerr is not connected'}),'Add the Seerr address and key under Connections.'));
- else if(d.error)p.append(h('div',{className:'empty alert'},h('b',{textContent:'Seerr returned an error'}),d.error));
+ else if(d.error)p.append(h('div',{className:'empty alert'},h('b',{textContent:/^Seerr (did not answer|took too long)/.test(d.error)?'Seerr did not answer':'Seerr returned an error'}),d.error,h('div',{className:'inline'},h('button',{className:'btn',textContent:'Try again',onclick:()=>renderRequests(true)}))));
  else if(!d.failed.length)p.append(h('div',{className:'empty'},h('b',{textContent:'Nothing failed'}),'Every request Seerr knows about went through.'));
- else d.failed.forEach(f=>p.append(h('div',{className:'rrow'},h('div',{},h('b',{textContent:f.title+(f.year?' ('+f.year+')':'')}),h('span',{className:'tag',textContent:f.type==='tv'?'TV':'Movie'}),h('small',{textContent:'Requested by '+(f.requestedBy||'someone')+(REL(f.created)?', '+REL(f.created):'')})),
-  h('button',{className:'btn',textContent:'Retry',ariaLabel:'Retry '+f.title,disabled:readOnly,onclick:()=>retryRequests(f.id)}))));
+ else{ if(d.total>d.failed.length)p.append(h('p',{className:'sub',textContent:'Showing '+d.failed.length+' of '+d.total+' failed requests'}));
+ d.failed.forEach(f=>{const rb=h('button',{className:'btn',textContent:'Retry',ariaLabel:'Retry '+f.title,disabled:readOnly,onclick:()=>retryRequests(f.id,rb)}); p.append(h('div',{className:'rrow'},h('div',{},h('b',{textContent:f.title+(f.year?' ('+f.year+')':'')}),h('span',{className:'tag',textContent:f.type==='tv'?'TV':'Movie'}),h('small',{textContent:'Requested by '+(f.requestedBy||'someone')+(REL(f.created)?', '+REL(f.created):'')})),rb))})}
  p.append(h('h3',{textContent:'Next run'}),h('p',{className:'sub',textContent:d.next?'Next automatic retry: '+d.next+'.':d.set?'Automatic retry is off.':'Not connected, so nothing is retried.'}),
   h('div',{className:'inline'},h('button',{className:'btn',textContent:'Retry schedule',onclick:()=>{sTab=d.set?'seerr':'connections'; go('settings')}})));
  p.append(h('h3',{textContent:'Last runs'})); if(!d.history.length)p.append(h('p',{className:'sub',textContent:'No retry has run yet.'}));
- d.history.forEach(r=>p.append(h('div',{className:'opt'},h('div',{},h('b',{textContent:r.when+', '+r.how}),h('small',{textContent:r.found+' failed, '+r.retried+' sent again, '+r.stillFailed+' still failed. '+(r.note||'')})))));
+ d.history.forEach(r=>p.append(h('div',{className:'opt'},h('div',{},h('b',{textContent:r.when+', '+r.how}),h('small',{textContent:r.ok===false?'Could not reach Seerr'+(r.note?': '+r.note:''):'found '+r.found+', sent again '+r.retried+(r.stillFailed<=r.found?', still failed '+r.stillFailed:'')+'. '+(r.note||'')})))));
  $('content').replaceChildren(p)}
 let splitPlan=null, splitSel=new Set();
 async function renderOrganise(){
@@ -307,14 +315,14 @@ async function renderOrganise(){
     const groups=new Map(); items.forEach(i=>{if(!groups.has(i.collection))groups.set(i.collection,[]); groups.get(i.collection).push(i)});
     groups.forEach((list,name)=>{
       const all=h('input',{type:'checkbox',checked:list.every(i=>splitSel.has(i.id)||i.blocked),ariaLabel:'Tick all of '+name}); all.onchange=()=>{list.forEach(i=>{if(!i.blocked)all.checked?splitSel.add(i.id):splitSel.delete(i.id)}); renderOrganise()};
-      p.append(h('h3',{},all,' '+name+' ',h('small',{textContent:list.length+' films'})));
+      p.append(h('h3',{},h('label',{className:'hit'},all),' '+name+' ',h('small',{textContent:list.length+' films'})));
       list.forEach(i=>{const c=h('input',{type:'checkbox',checked:splitSel.has(i.id),disabled:!!i.blocked,ariaLabel:i.film}); c.onchange=()=>{c.checked?splitSel.add(i.id):splitSel.delete(i.id); renderOrganise()};
         p.append(h('label',{className:'opt'},c,h('div',{},h('b',{textContent:i.film}),h('small',{textContent:i.files.map(f=>f.from.split('/').pop()).join('  +  ')+(i.blocked?'   BLOCKED: '+i.blocked:'')})),h('small',{textContent:sz(i.size)})))})})}
   $('content').replaceChildren(p)}
 function render(){renderNav(); document.querySelector('.search').hidden=!LIBS.includes(tab); if(tab==='organise'){$('bar').style.display='none'; return renderOrganise()} if(tab==='settings')return renderSettings(); if(tab==='requests'){$('bar').style.display='none'; return renderRequests(reqLoaded)}
  $('bar').className='bar'; $('bar').style.display=''; renderHead();renderGrid();renderBar();renderDrawer()}
 $('q').oninput=e=>{q=e.target.value.trim().toLowerCase();render()};
-$('scrim').onclick=closeDrawer;
+$('scrim').onclick=closeDrawer; $('nav').addEventListener('scroll',navFade,{passive:true});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('modal').classList.contains('show')?$('modal').classList.remove('show'):closeDrawer()}});
 // kNAS sign-in: the bar on top, the CSRF token on every change, and no lost ticks when the session ends
 KNAS.patchFetch(); KNAS.noticeTarget='main';

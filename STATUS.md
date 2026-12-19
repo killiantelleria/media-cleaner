@@ -87,6 +87,16 @@ Stub caveat: the kNAS tokens, kbar and knas.js are my stand-ins (a plain black 8
 - Unparseable date shows nothing (no ", +2026-bad"); +hh:mm case added. RED: t_fix_time AssertionError (row text contained "2026-bad"). GREEN: ok t_fix_time.
 - Small: dead code removed (readOnly&&false, 'largest' branch, unused i and gb), nav badge via textContent, search box 46 px box with a 44 px input (looked at: 390-after-fix2-tv.png), stray no-op and loose assertion dropped from the tests.
 
+## Fix round 3 (product-test findings D4, D2/D1, D5, D6, D8), test commit before the fix commit
+RED (python tests/test_ui.py -> exit 1): t_ac7 AssertionError ('drawer', [['Tick all Junk files', 'bare', 22, 22]]); t_r3_feedback AssertionError pressed button says Sending...; t_r3_errorbox AssertionError ('slow', 'Seerr returned an error'); t_r3_total AssertionError (no "Showing 2 of 120 failed requests"); t_r3_menu AssertionError [False, 'none', True].
+GREEN (python tests/test_ui.py -> exit 0): all 18 tests ok.
+- D4: pressed button "Sending..." / "Sending all...", note "This can take a few seconds per request", single retry says "Sent again" or "Could not send request again", history "found N, sent again M" with "still failed" only when <= found.
+- D2/D1: headline "Seerr did not answer" for "Seerr did not answer..." / "Seerr took too long...", else "Seerr returned an error"; "Try again" button; history row with ok:false shows "Could not reach Seerr".
+- D5: "Showing N of <total> failed requests" when total > list length; absent total is fine.
+- D6: menu strip gets a right-edge fade while more is hidden (class `more`), and keeps the active item in view on load and on page change.
+- D8: tick boxes in the drawer header and Organise headers sit in 44 px labels; the 44 px test now checks every visible tick box's hit area (cards 54 px, drawer, Organise, settings).
+- Screenshots looked at: scratch-MCB-1/shots3/r3-390-{menu,sending,error,drawer}.png (drawer one was caught mid slide-in, not a bug). Browser note: the cached chromium-1234 is gone; Playwright now finds its own chromium-1260, so PW_CHROMIUM is no longer needed here.
+
 ## Real-app smoke (scratch-MCB-1/smoke.py, app.py from this worktree on 8792, fake files, stopped afterwards)
 Menu without Requests (Seerr not set), 1 show poster, clean moved 2 files to Junk, Junk restore put them back, Organise opened, ticking Extras and Save wrote `settings.json` low.extra true, About with the old backend says "Version unknown" (no `version` yet), Seerr retry tab says to add Seerr first, no page errors. Joining parts, Plex and Seerr were not exercised against anything real.
 
