@@ -102,6 +102,10 @@ One Python file and one HTML page, standard library only.
 python tests/test_app.py
 ```
 
+## Versions
+
+The version number is in `app/VERSION`. The deploy step writes `app/BUILD` (not committed), so Settings > About shows what is running. Releases are tagged `vX.Y.Z`. See [CHANGELOG.md](CHANGELOG.md).
+
 ## Licence
 
 [MIT](LICENSE)
