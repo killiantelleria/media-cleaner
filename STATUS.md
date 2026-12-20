@@ -41,6 +41,11 @@ Conductor: merge-dispatch review (design-director S7/S8 on the screenshots in th
 - extra parts/junk  RED: t_mcux3_5_parts_and_junk -> FAIL AssertionError
   GREEN: python tests/test_ui.py -> exit 0, ok t_mcux3_5_parts_and_junk
 
+- FIX ROUND (review of 3f3a256)
+  RED: t_mcux3_5_f1_two_films_one_card, f2_destructive, f3_never_selected_only_when_risky, f9_f10_names -> FAIL (3ce0df9)
+  GREEN: python tests/test_ui.py -> exit 0 (62 tests); python tests/test_app.py -> ALL TESTS PASSED
+  F1 movie copies sub-grouped by title+year (mirror of film_key), unplaceable copies get plain ticks; F3 wording only when not low risk; F4 Keep tooltip; F5 'N selected' on a season holding a picked risky file; F8 d-prefixed helpers; F9/F10 names
+
 ## Cleanup owed
 - scratch: C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCUX3-5 (screenshots and a runner, outside the repo)
 - no servers left running (the fake server of each run is in-process and ends with it)
