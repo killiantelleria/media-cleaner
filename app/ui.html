@@ -5,11 +5,13 @@
 <link rel="stylesheet" href="/_knas/tokens.css"><link rel="stylesheet" href="/_knas/kbar.css">
 <link rel="stylesheet" href="ui/base.css"><link rel="stylesheet" href="ui/shell.css"><link rel="stylesheet" href="ui/grid.css"><link rel="stylesheet" href="ui/drawer.css"><link rel="stylesheet" href="ui/filters.css"><link rel="stylesheet" href="ui/banner.css"><link rel="stylesheet" href="ui/junk.css"><link rel="stylesheet" href="ui/organise.css"><link rel="stylesheet" href="ui/pages.css">
 </head><body>
-<div class="app">
+<div class="app" id="app">
  <aside id="nav" aria-label="Media Cleaner"></aside>
- <main>
-  <div class="phead"><div class="t"><div class="trow"><h1 id="title"></h1><div class="hact" id="hact"></div></div><p class="sub" id="sub"></p></div>
-   <label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><input id="q" placeholder="Search shows, films or files" autocomplete="off" aria-label="Search"></label></div>
+ <div class="navscrim" id="navscrim"></div>
+ <main id="main">
+  <div class="mtop"><button class="mbtn" id="menubtn" aria-label="Open menu" aria-controls="nav" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+   <label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><input id="q" placeholder="Search shows, films or files" autocomplete="off" aria-label="Search"></label></div>
+  <div class="phead"><div class="t"><div class="trow"><h1 id="title"></h1><div class="hact" id="hact"></div></div><p class="sub" id="sub"></p></div></div>
   <div id="banner"></div>
   <div class="filters" id="filters"></div>
   <div id="strip"></div>
