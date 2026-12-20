@@ -27,7 +27,7 @@ def open_movies(b, movies, width=1280, **kw):
 def open_title(p, title):
     card(p, title).locator(".open").click(); p.wait_for_selector("#drawer.show"); p.wait_for_timeout(280)   # the slide-in
 def row_by_id(p, path): return p.locator("#drawer [data-id='%s']" % path)
-def reasons(p): return dict(p.evaluate("[...document.querySelectorAll('#drawer .frow,#drawer .copy')].map(r=>[r.dataset.id,r.querySelector('.why').innerText])"))
+def reasons(p): return dict(p.evaluate("[...document.querySelectorAll('#drawer .frow,#drawer .copy:not(.both)')].map(r=>[r.dataset.id,r.querySelector('.why').innerText])"))
 
 def t_mcux3_5_ac1(b):   # each row's second line is the spec 5 string, to the letter
     p = open_movies(b, [f for f, _ in SECTION5]); open_title(p, "Film X"); got = reasons(p)
@@ -67,7 +67,7 @@ def pair():
 def t_mcux3_5_ac3(b):   # the duplicate pair is one radio group; "Keep both (decide later)" is the default
     d = pair(); p = open_movies(b, d + [mv("x.nfo", 10**6, "junk")]); open_title(p, "Film X")
     r = p.locator("#drawer input[type=radio]"); assert r.count() == 3
-    cards = p.locator("#drawer .copy"); assert cards.count() == 2
+    cards = p.locator("#drawer .copy:not(.both)"); assert cards.count() == 2
     assert cards.nth(0).locator(".q").inner_text() == "1080p BluRay x264" and cards.nth(1).locator(".q").inner_text() == "720p WEB-DL x265"
     assert "Suggested" in cards.nth(0).inner_text() and "Suggested" not in cards.nth(1).inner_text()
     assert p.locator("#drawer label:has-text('Keep both (decide later)') input").is_checked() and picked(p) == []
@@ -127,7 +127,7 @@ def t_mcux3_5_ac5(b):   # TV files group under seasons; the season tick and Tick
     assert p.locator("#drawer .season >> nth=0").locator(".stick").is_checked()
     p.click("#drawer button:text-is('Tick all safe')"); safe = sorted(f["path"] for f in tv if f["cat"] in ("junk", "image", "sample")); assert picked(p) == safe, picked(p)
     assert p.evaluate("SEL.stateOf(new Map(viewGroups()).get('Show S'))") == "ticked"   # every safe file, no risky file
-    assert s2.locator("input[type=radio]").count() == 3 and s2.locator(".copy").count() == 2 and "Episode 4" in s2.inner_text()
+    assert s2.locator("input[type=radio]").count() == 3 and s2.locator(".copy:not(.both)").count() == 2 and "Episode 4" in s2.inner_text()
     assert p.locator("#drawer .season >> nth=1").locator("label:has-text('Keep both (decide later)') input").is_checked()
     assert not p.errors, p.errors
 

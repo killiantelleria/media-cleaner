@@ -5,13 +5,15 @@ Updated: 2026-12-20 · sha: see git log
 Implement ticket MCUX3-5 (FR-8, FR-9, FR-10, FR-17) in app/ui/drawer.js, app/ui/drawer.css, tests/test_ui_drawer.py only. Done-check: AC-1..AC-6 pass in tests/test_ui_drawer.py and the whole page suite stays green.
 
 ## Done
-- tests written first, all red (see TDD evidence)
+- tests written first, all red (ab2bdb2)
+- drawer.js / drawer.css rewritten: reasonFor, SAFE / YOU CHOOSE sections, duplicate radio group, TV seasons, i of N prev/next, footer, phone sheet, focus trap and return
+- whole page suite green (58 tests), tests/test_app.py green
 
 ## In progress
-- drawer.js / drawer.css rewrite
+- nothing
 
 ## Next step
-Make tests/test_ui_drawer.py green, then run the whole suite and take the screenshots.
+Conductor: merge-dispatch review (design-director S7/S8 on the screenshots in the scratch folder).
 
 ## Files touched
 - tests/test_ui_drawer.py: new, one test per AC (+ parts/junk)
@@ -25,13 +27,20 @@ Make tests/test_ui_drawer.py green, then run the whole suite and take the screen
 
 ## TDD evidence
 - AC-1 reasons (spec 5)  RED: tests/test_ui.py t_mcux3_5_ac1 -> FAIL AssertionError (no .why rows, reasonFor missing)
+  GREEN: python tests/test_ui.py -> exit 0, ok t_mcux3_5_ac1
 - AC-2 drawer follows the card  RED: t_mcux3_5_ac2 -> FAIL TimeoutError (no .dsum box)
+  GREEN: python tests/test_ui.py -> exit 0, ok t_mcux3_5_ac2
 - AC-3 duplicate radio  RED: t_mcux3_5_ac3 -> FAIL AssertionError (no radio group)
+  GREEN: python tests/test_ui.py -> exit 0, ok t_mcux3_5_ac3
 - AC-4 i of N, prev/next  RED: t_mcux3_5_ac4 -> FAIL TimeoutError (no .dpos)
+  GREEN: python tests/test_ui.py -> exit 0, ok t_mcux3_5_ac4
 - AC-5 TV seasons  RED: t_mcux3_5_ac5 -> FAIL AssertionError (no .season)
+  GREEN: python tests/test_ui.py -> exit 0, ok t_mcux3_5_ac5
 - AC-6 footer, phone sheet, focus  RED: t_mcux3_5_ac6 -> FAIL AssertionError
+  GREEN: python tests/test_ui.py -> exit 0, ok t_mcux3_5_ac6
 - extra parts/junk  RED: t_mcux3_5_parts_and_junk -> FAIL AssertionError
+  GREEN: python tests/test_ui.py -> exit 0, ok t_mcux3_5_parts_and_junk
 
 ## Cleanup owed
 - scratch: C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCUX3-5 (screenshots and a runner, outside the repo)
-- no servers left running
+- no servers left running (the fake server of each run is in-process and ends with it)
