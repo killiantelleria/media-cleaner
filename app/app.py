@@ -689,16 +689,20 @@ def prune(folder, stop):
         folder = os.path.dirname(folder)
 
 
-def junk_day(stamp):
-    """The day a file went to junk, from its junked.json stamp ("YYYY-MM-DD"); "" when there is no usable stamp (junk made by an older version)."""
+def junk_stamp(stamp):
+    """The moment a file went to junk, from its junked.json stamp: epoch seconds as an int; 0 when there is no usable stamp (junk made by an older version)."""
     try:
-        return datetime.date.fromtimestamp(float(stamp)).isoformat()
+        t = int(float(stamp))
+        datetime.date.fromtimestamp(t)  # rejects values no date can hold
+        return t if t > 0 else 0
     except (TypeError, ValueError, OverflowError, OSError):
-        return ""
+        return 0
 
 
 def junk_list():
     items, stamps = [], read_json("junked.json", {})
+    if not isinstance(stamps, dict):
+        stamps = {}
     for folder, dirs, files in os.walk(JUNK):
         names = files if files or dirs or folder == JUNK else [""]  # "" = an empty folder that was cleaned
         for name in names:
@@ -708,8 +712,10 @@ def junk_list():
             parts = rel[len(LIBRARIES[lib]) + 1:].split("/")
             top = parts[0] if len(parts) > 1 or not name else os.path.splitext(parts[0])[0]
             title, year = title_of(top)
+            ts = junk_stamp(stamps.get(rel))  # junked: the day (shown in the drawer); junkedTs: the exact stamp, the page counts the days left from it
             items.append({"path": rel, "lib": lib, "group": title, "year": year, "folder": parts[0] if len(parts) > 1 else "",
-                          "name": "/".join(parts[1:]) or parts[0], "size": os.path.getsize(path) if name else 0, "cat": "junked", "junked": junk_day(stamps.get(rel))})
+                          "name": "/".join(parts[1:]) or parts[0], "size": os.path.getsize(path) if name else 0, "cat": "junked",
+                          "junked": datetime.date.fromtimestamp(ts).isoformat() if ts else "", "junkedTs": ts})
     return sorted(items, key=lambda i: i["path"].lower())
 
 

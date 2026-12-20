@@ -1,4 +1,4 @@
-/* junk.css: the Junk page (MCUX3-8, wireframe 5-junk): the days-left badge and the "3 days or less" band. Tokens only; the badge sits on the poster, so it keeps the fixed dark overlay of grid.css. */
+/* junk.css: the Junk page (MCUX3-8, wireframe 5-junk): the days-left badge and the "3 days or less" band. The band uses the kNAS tokens; the badge sits on the poster art, so it keeps the fixed overlay colours of grid.css (dark pill, white text) and the same amber as the other poster marks. */
 .onjunk .rmark,.onjunk .pdot{display:none}
 .timer svg{width:12px;height:12px;margin-right:4px;stroke-width:2}
 .timer.soon{color:rgb(217 164 65);border-color:rgb(217 164 65/.6)}   /* the warning tone of the kNAS dark theme, as the other marks on a poster */
