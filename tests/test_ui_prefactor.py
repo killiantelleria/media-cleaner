@@ -38,7 +38,7 @@ def t_mcux3_1_ac5(b):   # the seams later lanes build on exist, and SEL is the o
     st = p.evaluate("""()=>{const g=new Map(viewGroups()), a=g.get('Show A'), out=[SEL.stateOf(a)]; SEL.reset(); out.push(SEL.stateOf(a)); out.push(SEL.toggleTitle(a)); out.push(picked.size);
       out.push(SEL.toggleTitle(a)); out.push(picked.size); SEL.selectAllSafe(); out.push(picked.size); SEL.remove(['media/tv/Show B/S01/ad.png']); out.push(picked.size);
       out.push(viewGroups().map(x=>x[0]).join('|')); out.push(posterCard('Show A',a).className); return out}""")
-    assert st == ["none", "none", "ticked", 2, "none", 0, 3, 2, "Show A|Show B", "poster"], st   # MCUX3-3: nothing is pre-ticked
+    assert st == ["none", "none", "ticked", 2, "none", 0, 3, 2, "Show A|Show B", "poster sel"], st   # MCUX3-3: nothing is pre-ticked; the card is painted from picked (2 files left)
     p = open_page(b, 1280, **RICH)   # 1.1.1 opened with the safe files ticked (MCUX3-3: nothing is ticked now); Show A also has risky files, Zed has no safe file
     st = p.evaluate("""()=>{const g=new Map(viewGroups()), a=g.get('Show A'), out=[SEL.stateOf(a), SEL.stateOf(g.get('Zed')), SEL.stateOf(g.get('Orbit Crew'))];
       SEL.add([a.find(f=>f.cat==='extra').id]); out.push(SEL.stateOf(a)); out.push(SEL.toggleTitle(a)); out.push(SEL.toggleTitle(g.get('Zed'))); out.push(picked.size); return out}""")

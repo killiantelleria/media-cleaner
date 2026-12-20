@@ -43,6 +43,7 @@ def t_mcux3_3_ac2(b):   # a card tick selects the safe files only; the card show
     assert picked(p) == sorted(f["path"] for f in ALPHA if f["cat"] != "extra"), picked(p)
     assert c.locator(".pick input").is_checked() and "sel" in c.get_attribute("class") and p.evaluate("SEL.stateOf(new Map(viewGroups()).get('Alpha'))") == "ticked"
     probe = "(()=>{const s=document.createElement('i');s.style.color='var(--accent)';document.body.append(s);const c=getComputedStyle(s).color;s.remove();return c})()"
+    p.wait_for_timeout(300)   # the border colour fades in
     assert c.evaluate("e=>getComputedStyle(e).borderTopColor") == p.evaluate(probe), "teal frame"
     assert bar_visible(p)   # the bar shows with a selection
     p.evaluate("SEL.add(['%s']); render()" % risky)   # the risky file chosen elsewhere (the drawer)
