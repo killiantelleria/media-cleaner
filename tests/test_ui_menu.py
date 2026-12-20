@@ -105,9 +105,16 @@ def t_mcux3_2_ac3(b):   # phone: off-canvas panel behind #menubtn, scrim, 44 px 
     opened(); p.click("#nav .nav:has-text('Settings')"); p.wait_for_selector(".tabs"); closed("choice")
     assert p.evaluate("document.querySelector('#nav .nav.on span').textContent") == "Settings"
     opened(); p.click("#nav .nav:has-text('Movies')"); p.wait_for_selector(".poster"); closed("choice 2"); assert p.inner_text("#title") == "Movies"
-    opened(); p.keyboard.press("Shift+Tab"); assert p.evaluate("document.getElementById('nav').contains(document.activeElement)"), "Shift+Tab does not leave the panel"
+    opened(); act = lambda: p.evaluate("document.activeElement.id||document.activeElement.dataset.k||document.activeElement.tagName")
+    p.focus("#nav .nav:has-text('Settings')"); p.keyboard.press("Tab"); assert act() == "menuclose", ("Tab from the last item wraps to the first", act())
+    p.keyboard.press("Shift+Tab"); assert act() == "settings", ("Shift+Tab from the first item wraps to the last", act())
     for i in range(12): p.keyboard.press("Tab")
-    assert p.evaluate("document.getElementById('nav').contains(document.activeElement)"), "Tab does not leave the panel"; p.keyboard.press("Escape")
+    assert p.evaluate("document.getElementById('nav').contains(document.activeElement)"), "Tab never leaves the panel"
+    for i in range(12): p.keyboard.press("Shift+Tab")
+    assert p.evaluate("document.getElementById('nav').contains(document.activeElement)"), "Shift+Tab never leaves the panel"
+    assert p.evaluate("document.querySelector('main').inert===true && document.querySelector('main').getAttribute('aria-hidden')==='true'"), "the page behind the panel is inert"
+    assert p.evaluate("getComputedStyle(document.body).overflow")=="hidden", "no scrolling behind the scrim"; p.keyboard.press("Escape"); closed("esc again")
+    assert p.evaluate("document.querySelector('main').inert===false && !document.querySelector('main').hasAttribute('aria-hidden') && getComputedStyle(document.body).overflow!=='hidden'"), "page live again"
     q = open_page(b, 1280); assert not q.locator("#menubtn").is_visible() and not q.locator("#navscrim").is_visible()
     r = open_page(b, 390); r.click("#menubtn"); r.wait_for_timeout(300); r.set_viewport_size({"width": 1280, "height": 900}); r.wait_for_timeout(300)
     assert not r.locator("#navscrim").is_visible() and abs(box(r, "#nav")["width"] - 248) <= 1 and menu_w(r) == "248px", "growing the window closes the panel"
@@ -147,3 +154,15 @@ def t_mcux3_2_ac6(b):   # WCAG AA 4.5:1 for every menu text, light and dark, exp
         p.get_by_role("button", name="Collapse menu").click(); p.wait_for_timeout(250); res = p.evaluate(CONTRAST); assert not [r for r in res if r[1] < 4.5], (name, "rail", res)
         q = open_page(b, 390, **FIX); theme(q, name); q.click("#menubtn"); q.wait_for_timeout(300); bad = contrast_fails(q); assert not bad, (name, "phone", bad)
         assert not p.errors and not q.errors
+
+def t_mcux3_2_ac7(b):   # robustness: storage blocked, reduced motion, the bar height is one variable
+    ctx = b.new_context(viewport={"width": 1280, "height": 900}); ctx.add_init_script("Object.defineProperty(window,'localStorage',{get(){throw new Error('blocked')}})")
+    S.clear(); S.update(fresh()); p = ctx.new_page(); errs = []; p.on("pageerror", lambda e: errs.append(str(e))); p.goto(BASE); p.wait_for_selector(".poster")
+    assert abs(box(p, "#nav")["width"] - 248) <= 1; p.get_by_role("button", name="Collapse menu").click(); assert abs(box(p, "#nav")["width"] - 72) <= 1 and menu_w(p) == "72px", "the rail works without storage"
+    p.get_by_role("button", name="Collapse menu").click(); assert abs(box(p, "#nav")["width"] - 248) <= 1 and not errs, errs
+    ctx.close()
+    ctx = b.new_context(viewport={"width": 390, "height": 844}, reduced_motion="reduce"); S.clear(); S.update(fresh()); p = ctx.new_page(); p.goto(BASE); p.wait_for_selector(".poster")
+    d = p.evaluate("[getComputedStyle(document.getElementById('nav')).transitionDuration,getComputedStyle(document.getElementById('navscrim')).transitionDuration]"); assert d == ["0s", "0s"], d
+    p.click("#menubtn"); assert abs(box(p, "#nav")["x"]) <= 1, "opens at once"; ctx.close()
+    p = open_page(b, 390); p.evaluate("document.documentElement.style.setProperty('--kbar-h','80px')"); p.click("#menubtn"); p.wait_for_timeout(300)
+    assert abs(box(p, "#nav")["y"] - 80) <= 1 and abs(box(p, "#navscrim")["y"] - 80) <= 1, (box(p, "#nav"), box(p, "#navscrim"))
