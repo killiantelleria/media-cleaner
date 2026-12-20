@@ -6,6 +6,7 @@ no Seerr, no Plex, no secrets, no internet. Fixture overrides: open_page(b, w, t
 Navigation goes through goto(page, label), which opens the phone menu first when a visible #menubtn exists."""
 import datetime as dt, json, os, re, sys, threading, time, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ThreadingHTTPServer.request_queue_size = 256   # the stdlib listen backlog is 5: on a loaded machine Chromium's parallel requests got ERR_CONNECTION_REFUSED and random tests failed
 HERE = os.path.dirname(os.path.abspath(__file__)); APP = os.path.join(HERE, "..", "app")
 try:
     from playwright.sync_api import sync_playwright
