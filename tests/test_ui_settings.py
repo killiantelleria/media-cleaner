@@ -53,7 +53,6 @@ def t_fix_save_pending(b):   # after a good save the bar says All saved at once,
 
 # MCUX3-10: Settings in the new page shell (wireframe 8): cards, tab underline in the accent colour, the save bar on every tab.
 from test_ui_menu import CONTRAST, theme
-LEAK = "()=>[...document.querySelectorAll('input,textarea')].map(e=>e.value+' '+(e.placeholder||'')).join(' ')+' '+document.documentElement.outerHTML"
 ACCENT = "()=>{const e=document.createElement('i'); e.style.color='var(--accent)'; document.body.append(e); const c=getComputedStyle(e).color; e.remove(); return c}"
 def t_mcux3_10_ac2_settings(b):   # AC-2, page 1280
     p = open_page(b, 1280); goto(p, "Settings"); p.wait_for_selector(".tabs"); accent = p.evaluate(ACCENT)
@@ -87,3 +86,15 @@ def t_mcux3_10_ac4_settings(b):   # AC-4: AA contrast in light and dark on every
                 theme(p, name); res = p.evaluate(CONTRAST.replace("#nav *", "#content *:not(:disabled),#bar *:not(:disabled),#title,#sub")); assert len(res) >= 3, (tab, res)
                 bad = [r for r in res if r[1] < 4.5]; assert not bad, (w, tab, name, bad)
             assert FAKE_KEY not in p.evaluate(LEAK), (tab, "a key-shaped value is on the page")
+def t_mcux3_10_clear_on_save(b):   # a typed key leaves the box the moment the save succeeds, not when the slow /api/all comes back
+    p = open_page(b, 1280); settings(p, "Connections"); box = "input[aria-label='Seerr API key']"; p.fill(box, FAKE_KEY); S["allDelay"] = 2.5
+    t0 = time.time(); p.click("#bar button:text-is('Save')"); p.wait_for_selector("#bar:has-text('All saved')", timeout=2000)
+    assert p.input_value(box) == "" and time.time() - t0 < 2.4, "box emptied before the delayed reload (%.1f s)" % (time.time() - t0)
+    assert FAKE_KEY not in p.evaluate(LEAK)
+def t_mcux3_10_keep_on_failed_save(b):   # a failed connection save keeps what was typed so the owner can fix it
+    p = open_page(b, 1280, secretsError="Seerr address must look like http://192.168.1.20:5055"); settings(p, "Connections"); box = "input[aria-label='Seerr API key']"; p.fill(box, FAKE_KEY)
+    p.click("#bar button:text-is('Save')"); assert "Settings saved, connections not" in toast(p)
+    assert p.input_value(box) == FAKE_KEY and "Unsaved changes" in p.inner_text("#bar"), (p.input_value(box), p.inner_text("#bar"))
+def t_mcux3_10_new_password(b):   # browsers ignore autocomplete=off: password fields say new-password so they do not offer to fill or save
+    p = open_page(b, 1280); settings(p, "Connections")
+    assert p.eval_on_selector_all("input[type=password]", "els=>els.map(e=>e.autocomplete)") == ["new-password"] * 2
