@@ -1,5 +1,5 @@
 """Run: python tests/test_app.py  (works on a throwaway folder, no internet)."""
-import base64, json, os, re, socket, sys, tempfile, threading, time, urllib.error, urllib.request
+import base64, datetime, json, os, re, socket, sys, tempfile, threading, time, urllib.error, urllib.request
 d = tempfile.mkdtemp()
 os.environ.update(DATA_DIR=d, CONFIG_DIR=os.path.join(d, "cfg"), TRUSTED_GATE="127.0.0.1", POSTERS_ONLINE="0")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app")); sys.dont_write_bytecode = True
@@ -32,6 +32,13 @@ assert r["done"] == 6 and len(r["errors"]) == 2, r
 assert os.path.exists(os.path.join(d, show, "Show A S01E01.mkv")) and not os.path.exists(os.path.join(d, "media/tv/Show A/extra"))
 junk = app.junk_list()
 assert len(junk) == 6 and {j["group"] for j in junk} == {"Show A"}, junk
+# MC-UX-3 R3 (MCUX3-8 AC-1): junk items carry the day they were moved ("YYYY-MM-DD" from junked.json, "" when there is no stamp)
+today = datetime.date.today().isoformat()
+assert all(j["junked"] == today for j in junk), [(j["path"], j.get("junked")) for j in junk]
+mk("_junk/media/tv/Old Show/S01/old.txt")   # a junk file written by an older version: no stamp in junked.json
+old = {j["path"]: j for j in app.junk_list()}["media/tv/Old Show/S01/old.txt"]; assert old["junked"] == "", old
+assert {j["junked"] for j in app.junk_list() if j["path"] != old["path"]} == {today}
+os.remove(os.path.join(d, "_junk/media/tv/Old Show/S01/old.txt")); app.prune(os.path.join(d, "_junk/media/tv/Old Show/S01"), os.path.join(d, "_junk"))
 assert app.restore(["media/tv/Show A/empty one", "media/tv/Show A/extra/junk.url"])["done"] == 2
 assert os.path.isdir(os.path.join(d, "media/tv/Show A/empty one")) and os.path.exists(os.path.join(d, "media/tv/Show A/extra/junk.url"))
 assert app.restore(["../media/tv/Show A/poster.jpg"])["done"] == 0
@@ -216,6 +223,10 @@ def get(path, user="killian", data=None, extra={}):
     except urllib.error.HTTPError as e: return e.code, b""
 # sign-in is the gate's job (knas-auth tests cover sessions, tokens only on /api/*, CSRF); here: only the gate is believed
 assert get("")[0] == 200 and get("", user=None)[0] == 401 and get("api/all", user=None)[0] == 401
+# MCUX3-8 AC-1 over HTTP: /api/all junk items have "junked", the top-level key set is the one of 1.1.1
+allj = json.loads(get("api/all")[1])
+assert set(allj) == {"tv", "movies", "junk", "disk", "readOnly", "settings", "runs", "plex", "conn", "seerr", "version", "ignored", "next"}, sorted(allj)
+assert allj["junk"] and all(re.fullmatch(r"\d{4}-\d\d-\d\d|", j["junked"]) and "junked" in j for j in allj["junk"]), allj["junk"][:2]
 # MC-UX-3 R0 (MCUX3-1 AC-1): the page files are served from /ui/<name>.js|css (lower-case names of files in app/ui/), nothing else
 UIDIR = os.path.join(os.path.dirname(os.path.abspath(app.__file__)), "ui")
 def geth(path, user="killian", extra={}):
