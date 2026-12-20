@@ -35,6 +35,11 @@ Conductor: review the diff (edited lines are listed in tests/test_app.py MOVE_ED
 - test_app.py: VERSION no longer hard-coded: equals app/VERSION and matches x.y.z.
 - Outputs: test_app.py exit 0 "ALL TESTS PASSED"; test_ui.py exit 0 "asserts in the moved 1.1.1 tests: 102 (1.1.1: 102)", 20 ok, "ALL UI TESTS PASSED".
 
+## Move test retired (coordinator, after merge)
+- The R0 line-multiset move test and MOVE_EDITED are removed from tests/test_app.py: they guarded the prefactor only and would fail every
+  revamp lane that rewrites the moved lines. The /ui route tests (AC-1) and the VERSION test stay. Its R0 evidence below stays valid for f309b3d.
+- Outputs: test_app.py exit 0 "ALL TESTS PASSED"; test_ui.py exit 0, 20 of 20 ok, "ALL UI TESTS PASSED".
+
 ## TDD evidence
 - Test restructure (AC-2): RED not applicable: tests are moved, not new; the split suite passes against the unchanged 1.1.1 page
   GREEN: UI_TEST_PORT=8793 python tests/test_ui.py -> exit 0 (asserts: 102 (1.1.1: 102), 18 of 18 ok, ALL UI TESTS PASSED)
