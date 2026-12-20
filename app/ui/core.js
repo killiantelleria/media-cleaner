@@ -17,7 +17,7 @@ const api=async(path,body)=>(await fetch('api/'+path,{method:'POST',headers:{'X-
 const LIBS=['tv','movies','junk'];
 function go(t){
  if(tab==='settings'&&dirty&&t!=='settings')return modal('Leave without saving?','The changes you made in Settings are not saved yet.','Leave','primary',()=>{dirty=false; go(t)});
- if(t==='organise')splitPlan=null; if(t==='settings'&&tab!=='settings'){draft=null;dirty=false;connDraft={}} if(t==='requests')reqLoaded=false; tab=t;cat=null;closeDrawer();SEL.reset(); if(t==='tv'||t==='movies')pickSafe(); render()}
+ if($('toast').dataset.stay)$('toast').classList.remove('show'); if(t==='organise')splitPlan=null; if(t==='settings'&&tab!=='settings'){draft=null;dirty=false;connDraft={}} if(t==='requests')reqLoaded=false; tab=t;cat=null;closeDrawer();SEL.reset(); if(t==='tv'||t==='movies')pickSafe(); render()}
 const PAGES={};   // tab -> {render}: tv and movies use the library renderer below; junk.js, organise.js, requests.js and settings.js add their own
 function renderLibrary(){$('bar').className='bar'; $('bar').style.display=''; renderHead(); renderBanner(); renderStrip(); renderFilters(); renderGrid(viewGroups()); renderBar(); renderDrawer()}
 PAGES.tv={render:renderLibrary}; PAGES.movies={render:renderLibrary};
@@ -29,7 +29,7 @@ function modal(title,text,okText,okClass,onOk,word){
  if(word){ok.disabled=true; const i=h('input',{placeholder:'Type '+word+' to confirm',autocomplete:'off',oninput:()=>ok.disabled=i.value!==word}); box.append(i)}
  box.append(h('div',{className:'actions'},h('button',{className:'btn',textContent:'Cancel',onclick:done}),ok)); m.replaceChildren(box); m.classList.add('show'); (box.querySelector('input')||ok).focus();
 }
-let timer; function toast(text,undo,stay){const t=$('toast'); t.replaceChildren(h('span',{textContent:text})); if(undo)t.append(h('button',{textContent:'Undo',onclick:()=>{undo();t.classList.remove('show')}})); t.classList.add('show'); clearTimeout(timer); if(!stay)timer=setTimeout(()=>t.classList.remove('show'),6000)}
+let timer; function toast(text,undo,stay){const t=$('toast'); t.replaceChildren(h('span',{textContent:text})); if(undo)t.append(h('button',{textContent:'Undo',onclick:()=>{undo();t.classList.remove('show')}})); t.classList.add('show'); clearTimeout(timer); t.dataset.stay=stay?'1':''; if(stay)t.append(h('button',{ariaLabel:'Dismiss',title:'Dismiss',style:'flex:none;width:44px;height:44px;margin:-10px -8px -10px 0;display:grid;place-items:center;text-decoration:none',innerHTML:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>',onclick:()=>t.classList.remove('show')})); else timer=setTimeout(()=>t.classList.remove('show'),6000)}   // a persistent toast has a Dismiss X and goes when you change page (go)
 async function load(silent){
  if(!silent)$('content').innerHTML='<div class="empty"><b>Scanning your library</b>This can take a minute.</div>';
  const d=await (await fetch('api/all')).json(); disk=d.disk; readOnly=d.readOnly; prefs=d.settings; runs=d.runs; nextRun=d.next; ignoredList=d.ignored||[]; plexSet=!!(d.plex&&d.plex.set); conn=d.conn||{}; seerrInfo=d.seerr||{}; versionInfo=d.version||{}; files.length=0;

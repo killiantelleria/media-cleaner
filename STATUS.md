@@ -51,5 +51,9 @@ Conductor: merge lane/MCUX3-9; design-director S7/S8 pass.
   RED: run.py test_ui_organise -> exit 1: t_mcux3_9_fix_errors TimeoutError wait_for_selector; fix_inflight AssertionError "3 of 8 films selected to move"; fix_partial "2 moved. Coastline Rising (2011).mkv: already exists"; fix_refresh (2, 1) GET split/all counts; fix_plan_check TimeoutError; fix_focus AssertionError; fix_plural AssertionError (hostile/Esc test was already green: regression guard)
   GREEN: run.py test_ui_organise -> exit 0 (12 ok, 0 console errors); whole suite 97 ok via fullretry.py (listen backlog 128)
 
+- POLISH persistent toast Dismiss X + hidden on go(); re-click on Organise locks the old page and putBack cannot throw; no Select all with nothing movable; blocked id never in the move
+  RED: run.py test_ui_organise polish -> exit 1: t_mcux3_9_polish_toast AssertionError 1280; polish_reclick "locked while the plan is on its way"; polish_nits "0 of 0 films selected to move" (Select all shown)
+  GREEN: python tests/test_ui.py -> exit 0 (129 ok, ALL UI TESTS PASSED, 0 console errors); python tests/test_app.py -> exit 0
+
 ## Cleanup owed
 - scratch: C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCUX3-9
