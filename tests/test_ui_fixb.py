@@ -9,7 +9,7 @@ def preview(**kw): return {"moves": 23, "overLimit": 0, "limit": 2000, "purgeDay
 def clean_page(b, pv, run=None, width=1280, **state):   # Settings > Cleaning with /api/clean-preview and /api/run answered here
     p = open_page(b, width, **state); p.pv = pv; p.runs = []
     p.route("**/api/clean-preview", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(p.pv)))
-    p.route("**/api/run", lambda r: (p.runs.append(1), r.fulfill(status=200, content_type="application/json", body=json.dumps(run or {"done": 23, "deleted": 0, "errors": []})))[1])
+    p.route("**/api/run", lambda r: (p.runs.append(json.loads(r.request.post_data or "{}")), r.fulfill(status=200, content_type="application/json", body=json.dumps(run or {"done": 23, "deleted": 0, "errors": []})))[1])
     settings(p, "Cleaning"); return p
 def open_clean(p):
     p.click("button:text-is('Run low-risk clean now')"); p.wait_for_selector("#modal.show"); return p.inner_text("#modal .box")
@@ -19,7 +19,9 @@ def t_mcux3_fix_d2_dialog_plain(b):   # nothing eligible for deletion: the dialo
     t = open_clean(p); assert "They are moved to Junk and can be restored. The saved settings are used." in t and "for good" not in t and p.locator("#modal input").count() == 0, t
     assert p.inner_text("#modal h2") == "Clean all low-risk files now?" and p.locator("#modal .btn.primary").is_enabled() and not p.runs
     p.click("#modal .btn.primary"); p.wait_for_function("document.querySelector('#toast.show')&&/moved to Junk/.test(document.querySelector('#toast').innerText)")
-    assert toast(p) == "23 files moved to Junk" and len(p.runs) == 1, toast(p)
+    assert toast(p) == "23 files moved to Junk" and p.runs == [{"expectDeletes": 0}], (toast(p), p.runs)   # the run is told how many deletions the dialog showed
+    p = clean_page(b, preview(moves=0, overLimit=5000, deletes=0)); t = open_clean(p)
+    assert "will stop" in t and "over the limit of 2000" in t and "nothing is moved" in t and "are moved to Junk" not in t and p.locator("#modal input").count() == 0, t   # over the limit: the dialog does not promise a move
     p = clean_page(b, preview(purgeDays=0, deletes=0)); assert "for good" not in open_clean(p)   # purge off: the same dialog
     assert not p.errors, p.errors
 
@@ -30,7 +32,7 @@ def t_mcux3_fix_d2_dialog_deletes(b):   # purge on and files due: the dialog nam
     ok = p.locator("#modal .btn.danger"); assert ok.is_visible() and ok.is_disabled() and p.locator("#modal input").count() == 1 and not p.runs, "the run waits for the typed word"
     p.fill("#modal input", "delete"); assert ok.is_disabled(), "the word is DELETE, in capitals"
     p.fill("#modal input", "DELETE"); assert ok.is_enabled(); ok.click()
-    p.wait_for_function("/deleted from Junk/.test(document.querySelector('#toast').innerText)"); assert toast(p) == "23 moved to Junk, 1 deleted from Junk" and len(p.runs) == 1, toast(p)
+    p.wait_for_function("/deleted from Junk/.test(document.querySelector('#toast').innerText)"); assert toast(p) == "23 moved to Junk, 1 deleted from Junk" and p.runs == [{"expectDeletes": 1}], (toast(p), p.runs)
     p = clean_page(b, preview(moves=0, deletes=4, deleteSize=10**9), run={"done": 0, "deleted": 4, "errors": []}); t = open_clean(p)
     assert "Nothing will be moved to Junk" in t and "4 files will be deleted for good" in t and "1.0 GB" in t, t
     p = clean_page(b, preview(moves=0, overLimit=5000, deletes=2)); t = open_clean(p); assert "over the limit of 2000" in t and "2 files will be deleted for good" in t, t
@@ -107,3 +109,10 @@ def t_mcux3_fix_d12_empty_state(b):   # the empty state tells the truth: no item
     p = org(b, 1280, plan=[], undo=None); p.plan["left"] = left; goto(p, "Settings"); goto(p, "Organise"); p.wait_for_selector(".org .empty:has-text('Goldfinger')"); t = p.inner_text("#content")
     assert "1 film is still in a shared folder" in t and "Goldfinger 1964 is the only film left in Bond Collection" in t and "Every film already has its own folder" not in t and "Nothing to organise" not in t, t
     assert not p.errors, p.errors
+
+def t_mcux3_fix_d2_stale_run(b):   # the server refused the run (more is due than the dialog showed): the note stays on screen until dismissed
+    note = "More files are now due for deletion than the dialog showed. Open Clean now again."
+    p = clean_page(b, preview(deletes=0), run={"done": 0, "deleted": 0, "stale": True, "errors": [note]}); open_clean(p); p.click("#modal .btn.primary")
+    p.wait_for_function("/Open Clean now again/.test(document.querySelector('#toast').innerText)"); assert note in toast(p) and p.get_attribute("#toast", "data-stay") == "1" and p.locator("#toast button[aria-label=Dismiss]").count() == 1, toast(p)
+    p.wait_for_timeout(6500); assert p.locator("#toast.show").count() == 1, "a persistent toast does not time out"
+    assert "moved to Junk" not in toast(p) and not p.errors, toast(p)

@@ -283,6 +283,42 @@ pv = app.clean_preview(); out = json.loads(get("api/run", data=b"{}", extra={"X-
 app.write_json("settings.json", base_settings)
 for rel in ("pv-edge.txt", "pv-fresh.txt", "pv-nostamp.txt"): os.remove(os.path.join(d, "_junk/media/tv/Show A/S01/" + rel))
 st = app.read_json("junked.json", {}); app.write_json("junked.json", {k: v for k, v in st.items() if "/pv-" not in k})
+# FIXB round 2: the dialog's count is a ceiling. A run that would erase more than the dialog showed does nothing at all
+def pv_arm(name, age):
+    mk("_junk/media/tv/Show A/S01/" + name); st = app.read_json("junked.json", {}); st["media/tv/Show A/S01/" + name] = time.time() - age * 86400; app.write_json("junked.json", st)
+def pv_gone(*names):
+    for n in names:
+        for pth in ("_junk/media/tv/Show A/S01/" + n, "media/tv/Show A/" + n):
+            if os.path.exists(os.path.join(d, pth)): os.remove(os.path.join(d, pth))
+    st = app.read_json("junked.json", {}); app.write_json("junked.json", {k: v for k, v in st.items() if "/pv-" not in k})
+RUN = lambda body: json.loads(get("api/run", data=json.dumps(body).encode(), extra={"X-Cleaner": "1"})[1])
+app.write_json("settings.json", app.clean_settings({"keep": ["keep me"], "purgeDays": 14}))
+mk(show + "pv-n3.txt"); pv_arm("pv-x1.txt", 13.9); pv = app.clean_preview(); assert pv["deletes"] == 0 and pv["moves"] >= 1, pv   # the dialog shows 0 deletions
+pv_arm("pv-x1.txt", 15)   # then the file ages across the cutoff while the dialog is open
+r = app.run_auto("run now", 0); assert r["moved"] == 0 and r["deleted"] == 0 and r["note"] == "More files are now due for deletion than the dialog showed. Open Clean now again." and r["stale"], r
+assert os.path.exists(os.path.join(d, show, "pv-n3.txt")) and os.path.exists(os.path.join(d, "_junk/media/tv/Show A/S01/pv-x1.txt")), "nothing moved, nothing erased"
+out = RUN({"expectDeletes": 0}); assert out["done"] == 0 and out["deleted"] == 0 and out["stale"] and "Open Clean now again" in out["errors"][0], out
+assert os.path.exists(os.path.join(d, show, "pv-n3.txt")) and os.path.exists(os.path.join(d, "_junk/media/tv/Show A/S01/pv-x1.txt"))
+out = RUN({"expectDeletes": 1}); assert out["deleted"] == 1 and out["done"] >= 1 and not out.get("stale") and not os.path.exists(os.path.join(d, "_junk/media/tv/Show A/S01/pv-x1.txt")), out   # equal: runs normally
+pv_gone("pv-n3.txt"); mk(show + "pv-n3.txt"); pv_arm("pv-x2.txt", 20)
+out = RUN({}); assert out["deleted"] == 1 and out["done"] >= 1 and "stale" not in out, out   # field absent: as before
+mk(show + "pv-n3.txt"); pv_arm("pv-x3.txt", 20); r = app.run_auto("schedule", 0); assert r["deleted"] == 1 and not r.get("stale"), r   # the scheduler never sends it
+mk(show + "pv-n3.txt"); pv_arm("pv-x4.txt", 20); out = RUN({"expectDeletes": "many"}); assert out["deleted"] == 1, out   # a value that is not a count is ignored
+mk(show + "pv-n3.txt"); pv_arm("pv-x5.txt", 20); pv_arm("pv-x6.txt", 20); assert RUN({"expectDeletes": 1})["deleted"] == 0, "2 due, the dialog said 1: refused"
+assert os.path.exists(os.path.join(d, "_junk/media/tv/Show A/S01/pv-x5.txt")); assert RUN({"expectDeletes": 5})["deleted"] == 2
+pv_gone("pv-n3.txt", "pv-x1.txt", "pv-x2.txt", "pv-x3.txt", "pv-x4.txt", "pv-x5.txt", "pv-x6.txt")
+# junk_older_than: a stamp that is not a number is skipped, a numeric string counts, a stamps file that is not an object is empty (nothing crashes)
+for n, v in (("pv-s1.txt", str(time.time() - 20 * 86400)), ("pv-s2.txt", "abc"), ("pv-s3.txt", None), ("pv-s4.txt", [1]), ("pv-s5.txt", time.time() - 20 * 86400)): pv_arm(n, 0); st = app.read_json("junked.json", {}); st["media/tv/Show A/S01/" + n] = v; app.write_json("junked.json", st)
+due = sorted(os.path.basename(i["path"]) for i in app.junk_older_than(14)); assert due == ["pv-s1.txt", "pv-s5.txt"], due
+assert app.clean_preview()["deletes"] == 2
+good = app.read_json("junked.json", {}); app.write_json("junked.json", [1, 2]); assert app.junk_older_than(14) == [] and app.clean_preview()["deletes"] == 0 and app.delete_junk(14)["done"] == 0; app.write_json("junked.json", good)
+pv_gone("pv-s1.txt", "pv-s2.txt", "pv-s3.txt", "pv-s4.txt", "pv-s5.txt")
+# split_left never breaks GET /api/split, whatever the journal holds
+for bad in ({"when": "x", "moves": [{"from": 5}]}, {"moves": 5}, {"moves": [None, {"from": None}]}, [1], "x", {"moves": [{"from": "media/movies/\x00/a.mkv"}]}):
+    app.write_json("splits.json", bad); assert app.split_left("movies") == [], bad
+    code, body = get("api/split"); assert code == 200 and json.loads(body)["left"] == [], (bad, code)
+os.remove(os.path.join(app.CONFIG, "splits.json"))
+app.write_json("settings.json", base_settings)
 # MC-UX-3 FIXB D12: a film the last move left alone in a shared folder is reported (the plan no longer lists it), a film in its own folder is not
 bond = "media/movies/Bond Collection/"; mk(bond + "Dr.No.1962.1080p.mkv", 900*MB); mk(bond + "Goldfinger.1964.1080p.mkv", 900*MB); mk(bond + "Goldfinger.1964.1080p.srt", 20)
 assert app.split_left("movies") == [], "no move yet, nothing was left behind"
