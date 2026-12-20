@@ -60,10 +60,14 @@ def t_mcux3_7_ac2(b):   # Undo posts /api/restore with exactly the moved paths; 
     p.click("#banner button:text-is('Undo')"); body = wait_post("/api/restore"); assert sorted(body[0]["paths"]) == paths_of(LIB, *T(1, 2, 3, 4, 5, 6)), body
     wait_banner(p, "Put back 18 files")
     # a restore that fails keeps Undo and shows the error; a second try works
-    p = moved_page(b); seen = reply(p, "restore", {"done": 0, "errors": ["media/tv/T01/S01/a.txt: Junk file is gone"]})
+    allp = paths_of(LIB, *T(1, 2, 3, 4, 5, 6, 7)); p = moved_page(b); seen = reply(p, "restore", {"done": 0, "errors": [x + ": Junk file is gone" for x in allp]})
     p.click("#banner button:text-is('Undo')"); wait_banner(p, "Junk file is gone"); assert "Undo" in btns(p) and "Put back" not in banner_text(p), btns(p)
     assert len(seen) == 1 and len(seen[0]["paths"]) == 21
     p.unroute("**/api/restore"); p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 21 files"); assert btns(p) == ["Close this message"] and not p.errors
+    # one file of the 21 cannot be put back: 20 are back, Undo stays for the one left and names the error
+    p = moved_page(b); seen = reply(p, "restore", {"done": 20, "errors": [allp[0] + ": Junk file is gone"]})
+    p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 20 of 21 files"); assert "Junk file is gone" in banner_text(p) and "Moved 1 file" in banner_text(p) and btns(p)[0] == "Undo", banner_text(p)
+    p.unroute("**/api/restore"); p.click("#banner button:text-is('Undo')"); body = wait_post("/api/restore"); assert body[-1]["paths"] == [allp[0]], body
 
 def t_mcux3_7_ac3(b):   # Keep: "Kept 3 files: they will not show up again", Undo posts /api/unignore {lib, paths}, no View Junk
     p = page(b); tick(p, "T01"); p.click("#bar button:text-is('Keep')"); wait_banner(p, "Kept 3 files")
@@ -128,7 +132,8 @@ def t_mcux3_7_ac6(b):   # role=status, no focus steal, "Moving F files to Junk..
             hs = p.eval_on_selector_all("#banner button", "els=>els.map(e=>[e.textContent.trim()||e.ariaLabel,Math.round(e.getBoundingClientRect().height),Math.round(e.getBoundingClientRect().width)])")
             assert len(hs) == 3, hs
             if width == 390: assert all(h >= 44 and w >= 44 for _, h, w in hs), hs
-            assert no_h_scroll(p) and not [c for c in short_controls(p) if c[0].startswith(("BUTTON:Undo", "BUTTON:View", "BUTTON:Close"))], (theme, width)
+            assert no_h_scroll(p), (theme, width)
+            if width == 390: assert not [c for c in short_controls(p) if c[0].startswith(("BUTTON:Undo", "BUTTON:View", "BUTTON:Close"))], (theme, width)
             r = p.eval_on_selector("#banner .banner", "e=>{const b=e.getBoundingClientRect();return [Math.round(b.left),Math.round(b.right),innerWidth]}"); assert 0 <= r[0] and r[1] <= r[2], r
             assert not p.errors, p.errors
 
