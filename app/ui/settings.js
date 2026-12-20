@@ -20,7 +20,7 @@ async function saveAll(){
  }catch(e){errs.push('That did not work: '+e.message)}
  saving=false;
  if(errs.length){toast((did.length?'Settings saved, connections not: ':'')+errs[0]); saveBar(); return}
- toast('Saved: '+did.join(' and ')); draft=null; dirty=false; connDraft={}; saveBar();   // say All saved now: /api/all can be slow
+ toast('Saved: '+did.join(' and ')); draft=null; dirty=false; connDraft={}; document.querySelectorAll('#content input[type=password]').forEach(i=>i.value=''); saveBar();   // say All saved now: /api/all can be slow
  try{await load(true)}catch(e){render()}}
 function connButtons(){
  const post=async(what,body)=>{try{return await api(what,body)}catch(e){return {errors:['That did not work: '+e.message]}}};
@@ -94,6 +94,9 @@ function aboutTab(s,p){
  const v=versionInfo||{}, built=[v.build?'Build '+v.build:'',v.deployed?(v.build?'deployed ':'Deployed ')+v.deployed:''].filter(Boolean).join(', ');
  p.append(h('h3',{textContent:'Media Cleaner'}),h('div',{className:'about'},h('p',{},h('b',{textContent:v.number?'Version '+v.number:'Version unknown'})),built?h('p',{className:'sub',textContent:built}):'',
   h('p',{className:'inline'},h('a',{className:'btn',href:GITHUB,target:'_blank',rel:'noopener',textContent:'GitHub: killiantelleria/media-cleaner'}))))}
+function cards(p){   // the tab functions append a flat list: each h3 starts a card (wireframe 8), anything before the first h3 gets a card of its own
+ const out=h('div',{className:'panel cards',role:'tabpanel'}); let c=null;
+ [...p.childNodes].forEach(n=>{if(!c||n.tagName==='H3'){c=h('section',{className:'card'}); out.append(c)} c.append(n)}); return out}
 function renderSettings(){
  const info=STABS.find(t=>t[0]===sTab)||STABS[0]; sTab=info[0];
  $('title').textContent='Settings'+(readOnly?' (preview, nothing can change)':''); $('sub').textContent=info[2]; $('filters').replaceChildren(); actions();
@@ -101,5 +104,5 @@ function renderSettings(){
  const tabs=h('div',{className:'tabs',role:'tablist',ariaLabel:'Settings'}); let on=null;
  STABS.forEach(([k,t])=>{const b=h('button',{className:'tab',role:'tab',textContent:t,onclick:()=>{sTab=k; renderSettings()}}); b.setAttribute('aria-selected',String(k===sTab)); if(k===sTab)on=b; tabs.append(b)});
  const p=h('div',{className:'panel',role:'tabpanel'}); ({cleaning:cleaningTab,duplicates:duplicatesTab,connections:connectionsTab,seerr:seerrTab,logs:logsTab,about:aboutTab})[sTab](draft,p);
- $('content').replaceChildren(tabs,p); saveBar(); on.scrollIntoView({block:'nearest',inline:'center'})}
+ $('content').replaceChildren(tabs,cards(p)); saveBar(); on.scrollIntoView({block:'nearest',inline:'center'})}
 PAGES.settings={render:()=>renderSettings()};

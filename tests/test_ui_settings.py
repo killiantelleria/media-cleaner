@@ -50,3 +50,40 @@ def t_fix_preview(b):
 def t_fix_save_pending(b):   # after a good save the bar says All saved at once, even while /api/all is still slow
     p = open_page(b, 1280); settings(p, "Cleaning"); p.click("label.opt:has-text('Extras') input"); S["allDelay"] = 2.5; p.click("#bar button:text-is('Save')")
     p.wait_for_selector("#bar:has-text('All saved')", timeout=1500); assert p.locator("#bar button:text-is('Save')").is_enabled() and "Saving" not in p.inner_text("#bar"), p.inner_text("#bar")
+
+# MCUX3-10: Settings in the new page shell (wireframe 8): cards, tab underline in the accent colour, the save bar on every tab.
+from test_ui_menu import CONTRAST, theme
+LEAK = "()=>[...document.querySelectorAll('input,textarea')].map(e=>e.value+' '+(e.placeholder||'')).join(' ')+' '+document.documentElement.outerHTML"
+ACCENT = "()=>{const e=document.createElement('i'); e.style.color='var(--accent)'; document.body.append(e); const c=getComputedStyle(e).color; e.remove(); return c}"
+def t_mcux3_10_ac2_settings(b):   # AC-2, page 1280
+    p = open_page(b, 1280); goto(p, "Settings"); p.wait_for_selector(".tabs"); accent = p.evaluate(ACCENT)
+    for tab in TABS:
+        p.click(TABBAR + ":text-is('%s')" % tab); p.wait_for_selector(".panel")
+        ul = p.eval_on_selector_all(TABBAR, "els=>els.map(e=>[e.textContent,getComputedStyle(e).borderBottomColor,getComputedStyle(e).borderBottomWidth,e.getBoundingClientRect().height,e.getAttribute('aria-selected')])")
+        for name, col, wid, hgt, sel in ul:
+            if name == tab: assert sel == "true" and col == accent and wid == "2px", (tab, name, col, accent, wid)
+            else: assert sel == "false" and col != accent, (tab, name, col)
+            assert hgt >= 43.5, (tab, name, hgt)
+        n = p.evaluate("[document.querySelectorAll('#content .panel>.card').length, document.querySelectorAll('#content .panel>h3,#content .panel>.opt').length]"); assert n[0] >= 1 and n[1] == 0, (tab, n)
+        bar = p.locator("#bar"); bb = bar.bounding_box(); assert bar.is_visible() and 0 < bb["y"] and bb["y"] + bb["height"] <= p.evaluate("innerHeight") + 1, (tab, bb)
+        assert p.evaluate("getComputedStyle(document.getElementById('bar')).borderTopLeftRadius") != "0px", "the save bar is a rounded card"
+        assert p.locator("#bar button:text-is('Save')").count() == 1
+    p.click(TABBAR + ":text-is('Cleaning')"); assert p.locator(".panel>.card:has(h3:has-text('Low risk')) label.opt").count() == 7
+def t_mcux3_10_ac3_settings(b):   # AC-3, page 390: every tab, no sideways scroll, big controls, the tab row scrolls inside itself, bar inside the viewport
+    p = open_page(b, 390); goto(p, "Settings"); p.wait_for_selector(".tabs")
+    for tab in TABS:
+        p.click(TABBAR + ":text-is('%s')" % tab); p.wait_for_selector(".panel"); p.wait_for_timeout(120)
+        assert no_h_scroll(p), (tab, "sideways scroll"); assert short_controls(p) == [], (tab, short_controls(p)); assert small_hits(p) == [], (tab, small_hits(p))
+        tb = p.eval_on_selector(".tabs", "e=>({sw:e.scrollWidth,cw:e.clientWidth,r:e.getBoundingClientRect().right,ox:getComputedStyle(e).overflowX})")
+        assert tb["sw"] > tb["cw"] and tb["ox"] in ("auto", "scroll") and tb["r"] <= 390.5, (tab, tb)
+        bb = p.locator("#bar").bounding_box(); assert bb["x"] >= 0 and bb["x"] + bb["width"] <= 390.5 and 0 < bb["y"] and bb["y"] + bb["height"] <= p.evaluate("innerHeight") + 1, (tab, bb)
+def t_mcux3_10_ac4_settings(b):   # AC-4: AA contrast in light and dark on every tab (and the unsaved state), no key-shaped value
+    for w in (1280, 390):
+        p = open_page(b, w); goto(p, "Settings"); p.wait_for_selector(".tabs")
+        for tab in TABS:
+            p.click(TABBAR + ":text-is('%s')" % tab); p.wait_for_selector(".panel"); p.wait_for_timeout(100)
+            if tab == "Cleaning": p.click("label.opt:has-text('Extras') input")   # the amber "Unsaved changes" text must pass too
+            for name in ("light", "dark"):
+                theme(p, name); res = p.evaluate(CONTRAST.replace("#nav *", "#content *:not(:disabled),#bar *:not(:disabled),#title,#sub")); assert len(res) >= 3, (tab, res)
+                bad = [r for r in res if r[1] < 4.5]; assert not bad, (w, tab, name, bad)
+            assert FAKE_KEY not in p.evaluate(LEAK), (tab, "a key-shaped value is on the page")
