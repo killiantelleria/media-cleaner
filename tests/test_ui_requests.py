@@ -78,6 +78,7 @@ def t_mcux3_10_ac2_requests(b):   # AC-2, page 1280: rows, tag line, Retry at th
         assert sm["y"] >= tb["y"] + tb["height"] - 2, "requested-by line under the title"
         assert bt["x"] + bt["width"] >= rb["x"] + rb["width"] - 24 and abs((bt["y"] + bt["height"] / 2) - (rb["y"] + rb["height"] / 2)) < 6, ("Retry at the row end", rb, bt)
     assert p.locator(".panel>.card:has(h3:text-is('Next run')) button:text-is('Retry schedule')").count() == 1 and p.locator(".panel>.card:has(h3:text-is('Next run')) svg").count() >= 1
+    assert p.locator(".rrow").count() == 2 and p.locator(".nrow").count() == 1, "only failed requests are .rrow rows (old t_ac3 counts them)"
     hist = p.locator(".panel>.card:has(h3:text-is('Last runs')) .opt"); assert hist.count() == 4
     t = hist.all_inner_texts(); assert "found 2, sent again 2" in t[0] and "found 1, sent again 0, still failed 1" in t[1] and "Could not reach Seerr" in t[3], t
     assert "found 1, sent again 1" in t[2] and "still failed" not in t[2], "still failed 5 > found 1 is not shown"

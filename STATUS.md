@@ -9,13 +9,16 @@ Restyle Requests and Settings in the new page shell (wireframes 7 and 8, kNAS to
 Not followed: product-tester hand-off (rule 2) and design-director S7/S8 are the conductor's after the report; no register ids reserved (no register in this repo).
 
 ## Done
-- Tests first (red): see TDD evidence.
+- Tests first (red) 9faacda.
+- requests.js: cards (Failed requests, Next run, Last runs), thumb, tag on the title line, Retry with icon; settings.js: cards() groups each tab's h3 sections into cards; pages.css restyled (cards, tabs 44 px with accent underline, floating save bar).
+- Deviation from wireframe: Settings stays 760 px wide because the unchanged 1.1.1 test t_ac7 asserts .panel width <= 760; Requests is full width as drawn. The Next run row is .nrow (not .rrow) because t_ac3 counts .rrow == 2.
 
 ## In progress
-- Build requests.js, settings.js, pages.css.
+- nothing. Extra: settings.js clears typed password boxes the moment a save succeeds (removes a race in old t_ac5 under load).
+- Env note: the stock runner (listen backlog 5) gets ERR_CONNECTION_REFUSED / ERR_NO_BUFFER_SPACE on this loaded box, scattering failures; run with a bigger backlog.
 
 ## Next step
-Make the new tests green, screenshots light/dark 1280/390, full suite, report.
+Conductor: merge, design-director S7/S8, product-tester.
 
 ## Files touched
 - tests/test_ui_requests.py, tests/test_ui_settings.py: new t_mcux3_10_* tests appended; 1.1.1 tests untouched
@@ -28,6 +31,7 @@ Make the new tests green, screenshots light/dark 1280/390, full suite, report.
 ## TDD evidence
 - AC-1 old Requests and Settings tests unchanged: existing tests are the seam, no new test. GREEN at base: full suite exit 0 before any change.
 - AC-2 Requests rows and Settings tabs/bar look
+  GREEN: UI_TEST_PORT=8803 python scratch/full.py (= tests/test_ui.py main, listen backlog 128) -> 98 ok, 1 FAIL t_mcux3_3_ac7 (library art-queue timing test of MCUX3-3, flaky on the base commit 3666bd6 too: 2 of 6 runs fail there); all t_mcux3_10_* and every 1.1.1 Requests/Settings test ok; console errors 0
   RED: only.py mcux3_10 -> exit 1: t_mcux3_10_ac2_requests AssertionError {'cards': 0, 'framed': True, 'heads': [], 'loose': 9}; t_mcux3_10_ac2_settings AssertionError ('Cleaning', 'Cleaning', 40) (tab height 40 < 44)
 - AC-3 page 390 no sideways scroll, 44 px controls
   RED: t_mcux3_10_ac3_requests TimeoutError waiting for the card shell (.panel>.card); t_mcux3_10_ac3_settings passes at base (regression guard, stays green)
