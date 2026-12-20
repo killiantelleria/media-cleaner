@@ -216,7 +216,40 @@ def get(path, user="killian", data=None, extra={}):
     except urllib.error.HTTPError as e: return e.code, b""
 # sign-in is the gate's job (knas-auth tests cover sessions, tokens only on /api/*, CSRF); here: only the gate is believed
 assert get("")[0] == 200 and get("", user=None)[0] == 401 and get("api/all", user=None)[0] == 401
-assert get("ui.js")[0] == 200 and get("ui.css")[0] == 200
+# MC-UX-3 R0 (MCUX3-1 AC-1): the page files are served from /ui/<name>.js|css (lower-case names of files in app/ui/), nothing else
+UIDIR = os.path.join(os.path.dirname(os.path.abspath(app.__file__)), "ui")
+def geth(path, user="killian", extra={}):
+    req = urllib.request.Request("http://127.0.0.1:%d/%s" % (srv.server_port, path), headers={**({"Remote-User": user} if user else {}), **extra})
+    try:
+        with urllib.request.urlopen(req) as res: return res.status, res.headers, res.read()
+    except urllib.error.HTTPError as e: return e.code, e.headers, b""
+ui_files = sorted(os.listdir(UIDIR))
+assert {"core.js", "boot.js", "base.css"} <= set(ui_files) and all(re.match(r"^[a-z]+\.(js|css)$", n) for n in ui_files), ui_files
+for n in ui_files:
+    code, hd, body = geth("ui/" + n)
+    assert code == 200 and hd["Content-Type"] == ("text/css" if n.endswith(".css") else "text/javascript") and body == open(os.path.join(UIDIR, n), "rb").read(), (n, code, hd["Content-Type"])
+    assert hd["Cache-Control"] == "no-store" and hd["X-Content-Type-Options"] == "nosniff", (n, dict(hd))
+    assert geth("ui/" + n, user=None)[0] == 401, n
+code, hd, body = geth("ui/core.js", extra={"Accept-Encoding": "gzip"}); assert code == 200 and hd["Content-Encoding"] == "gzip", dict(hd)   # gzip as today
+for bad in ("ui/../app.py", "ui/x.py", "ui/Core.js", "ui/nope.js", "ui.js", "ui.css", "ui/%2e%2e/app.py", "ui/core.js/", "ui//core.js", "ui/core.JS", "ui/", "ui/ui.html"):
+    assert get(bad)[0] == 404 and get(bad, user=None)[0] == 401, bad
+# MCUX3-1 AC-3, the move test: every non-blank line of the 1.1.1 ui.js and ui.css is in app/ui/* exactly as often as before (short
+# lines such as "}" at least as often), except the lines listed here as edited; SKIP when git or the 1.1.1 commit is not there
+MOVE_EDITED = {"ui.js": [29, 53, 58, 59, 60, 62, 69, 81, 84, 140, 149, 152, 258, 262, 322, 323, 332], "ui.css": list(range(90, 105))}
+import subprocess, collections
+try:
+    old = {n: subprocess.run(["git", "-C", os.path.dirname(UIDIR), "show", "a6d8dfe:app/" + n], capture_output=True, check=True).stdout.decode("utf-8").split("\n") for n in MOVE_EDITED}
+except (OSError, subprocess.CalledProcessError):
+    old = None; print("SKIP: move test (git or the 1.1.1 commit a6d8dfe is not available)")
+if old:
+    assert sum(len(v) for v in MOVE_EDITED.values()) <= 40
+    new = collections.Counter(l for n in ui_files for l in open(os.path.join(UIDIR, n), encoding="utf-8").read().split("\n") if l.strip())
+    want = collections.Counter(l for n, lines in old.items() for i, l in enumerate(lines, 1) if l.strip() and i not in MOVE_EDITED[n])
+    lost = [l[:80] for l, k in want.items() if (new[l] < k if len(l.strip()) <= 3 else new[l] != k)]
+    assert not lost, ("moved lines missing or doubled", lost[:5])
+    kept = [n + ":%d" % i for n, lines in old.items() for i in MOVE_EDITED[n] if len(lines[i - 1].strip()) > 3 and new[lines[i - 1]]]
+    assert not kept, ("listed as edited but still there verbatim", kept)
+    print("move test: %d lines moved verbatim, %d listed as edited, %d new or edited lines in app/ui/*" % (sum(want.values()), sum(len(v) for v in MOVE_EDITED.values()), sum((new - want).values())))
 app.TRUSTED_GATE = {"10.9.9.9"}                       # a forged Remote-User from any other address is refused
 assert get("")[0] == 401 and get("api/delete", data=b"{}", extra={"X-Cleaner": "1"})[0] == 401 and app.junk_list()
 app.TRUSTED_GATE = {"127.0.0.1"}
@@ -395,6 +428,7 @@ assert json.loads(get("api/all")[1])["version"] == {"number": "1.1.0", "build": 
 app.VERSION_FILE = os.path.join(os.path.dirname(app.__file__), "VERSION")
 real_version = open(app.VERSION_FILE).read().strip()
 assert real_version and json.loads(get("api/all")[1])["version"]["number"] == real_version
+assert real_version == "1.1.2", real_version   # MC-UX-3 R0: the internal page split ships alone as 1.1.2
 assert post("api/secrets", {"clear": ["seerrKey"]})["done"] == 1 and app.secret("seerrKey") == ""
 fs.shutdown()
 srv.shutdown(); print("ALL TESTS PASSED")

@@ -2,14 +2,17 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="referrer" content="same-origin">
 <title>Media Cleaner · kNAS</title><link rel="icon" href="logo.svg" type="image/svg+xml">
 <script src="/_knas/theme.js"></script>
-<link rel="stylesheet" href="/_knas/tokens.css"><link rel="stylesheet" href="/_knas/kbar.css"><link rel="stylesheet" href="ui.css">
+<link rel="stylesheet" href="/_knas/tokens.css"><link rel="stylesheet" href="/_knas/kbar.css">
+<link rel="stylesheet" href="ui/base.css"><link rel="stylesheet" href="ui/shell.css"><link rel="stylesheet" href="ui/grid.css"><link rel="stylesheet" href="ui/drawer.css"><link rel="stylesheet" href="ui/filters.css"><link rel="stylesheet" href="ui/banner.css"><link rel="stylesheet" href="ui/junk.css"><link rel="stylesheet" href="ui/organise.css"><link rel="stylesheet" href="ui/pages.css">
 </head><body>
 <div class="app">
  <aside id="nav" aria-label="Media Cleaner"></aside>
  <main>
   <div class="phead"><div class="t"><div class="trow"><h1 id="title"></h1><div class="hact" id="hact"></div></div><p class="sub" id="sub"></p></div>
    <label class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><input id="q" placeholder="Search shows, films or files" autocomplete="off" aria-label="Search"></label></div>
+  <div id="banner"></div>
   <div class="filters" id="filters"></div>
+  <div id="strip"></div>
   <div id="content"></div>
   <p class="credit">Posters: TVmaze (CC BY-SA) or TMDB. This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
  </main>
@@ -19,6 +22,20 @@
 <div class="drawer" id="drawer" role="dialog" aria-modal="true"></div>
 <div class="toast" id="toast" role="status"></div>
 <div class="modal" id="modal"></div>
+<div id="popover"></div>
 <script src="/_knas/knas.js"></script>
-<script src="ui.js"></script>
+<script src="ui/core.js"></script>
+<script src="ui/select.js"></script>
+<script src="ui/filters.js"></script>
+<script src="ui/actions.js"></script>
+<script src="ui/banner.js"></script>
+<script src="ui/shell.js"></script>
+<script src="ui/grid.js"></script>
+<script src="ui/drawer.js"></script>
+<script src="ui/keys.js"></script>
+<script src="ui/junk.js"></script>
+<script src="ui/organise.js"></script>
+<script src="ui/requests.js"></script>
+<script src="ui/settings.js"></script>
+<script src="ui/boot.js"></script>
 </body></html>

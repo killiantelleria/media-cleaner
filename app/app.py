@@ -1265,9 +1265,10 @@ class Handler(BaseHTTPRequestHandler):
                 if "/" in folder or "\\" in folder or folder in (".", ".."):
                     folder = ""
                 return self.reply(200, json.dumps(art(get["lib"], get["title"], get.get("year", ""), folder)))
-        if url.path in ("/ui.css", "/ui.js"):
-            with open(os.path.join(os.path.dirname(UI), url.path[1:]), "rb") as f:
-                return self.reply(200, f.read(), "text/css" if url.path.endswith(".css") else "text/javascript")
+        m = re.match(r"^/ui/([a-z]+)\.(js|css)$", url.path)  # the page files in app/ui/: lower-case names only, so no path ever leaves the folder
+        if m and os.path.isfile(os.path.join(os.path.dirname(UI), "ui", m.group(1) + "." + m.group(2))):
+            with open(os.path.join(os.path.dirname(UI), "ui", m.group(1) + "." + m.group(2)), "rb") as f:
+                return self.reply(200, f.read(), "text/css" if m.group(2) == "css" else "text/javascript")
         if url.path == "/logo.svg":
             with open(os.path.join(os.path.dirname(UI), "logo.svg"), "rb") as f:
                 return self.reply(200, f.read(), "image/svg+xml")
