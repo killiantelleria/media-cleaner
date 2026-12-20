@@ -57,3 +57,43 @@ def t_r3_total(b):
     p = open_page(b, 1280, total=120); goto(p, "Requests"); p.wait_for_selector(".rrow"); assert "Showing 2 of 120 failed requests" in p.inner_text("#content")
     p = open_page(b, 1280); goto(p, "Requests"); p.wait_for_selector(".rrow"); assert "Showing" not in p.inner_text("#content")
     p = open_page(b, 1280, total=2); goto(p, "Requests"); p.wait_for_selector(".rrow"); assert "Showing" not in p.inner_text("#content")
+
+# MCUX3-10: the Requests page in the new page shell (wireframe 7). The 1.1.1 tests above are unchanged; these only add the look.
+from test_ui_menu import CONTRAST, theme
+LEAK = "()=>[...document.querySelectorAll('input,textarea')].map(e=>e.value+' '+(e.placeholder||'')).join(' ')+' '+document.documentElement.outerHTML"
+def look(page):   # the shell parts the wireframe draws: bordered rounded cards with a header, and nothing loose beside them
+    return page.evaluate("""()=>{const cs=(e,k)=>getComputedStyle(e)[k], cards=[...document.querySelectorAll('#content .panel>.card')];
+      return {cards:cards.length, framed:cards.every(c=>cs(c,'borderTopLeftRadius')!=='0px'&&cs(c,'borderTopWidth')==='1px'),
+      heads:cards.map(c=>(c.querySelector(':scope>h3')||{}).textContent||null), loose:document.querySelectorAll('#content .panel>h3,#content .panel>.rrow,#content .panel>.opt').length}}""")
+def t_mcux3_10_ac2_requests(b):   # AC-2, page 1280: rows, tag line, Retry at the row end, history lines
+    p = open_page(b, 1280); goto(p, "Requests"); p.wait_for_selector(".rrow")
+    lk = look(p); assert lk["cards"] == 3 and lk["loose"] == 0 and lk["framed"], lk
+    assert [(h or "").split(" (")[0] for h in lk["heads"]] == ["Failed requests", "Next run", "Last runs"], lk
+    for i, (title, tag, by) in enumerate((("Ray Gunn (2026)", "Movie", "Requested by killiantelleria, 3 h ago"), ("Orbit Crew (2024)", "TV", "Requested by ana, 2 days ago"))):
+        row = p.locator(".panel>.card .rrow").nth(i); assert row.count() == 1
+        assert row.locator(".rthumb").is_visible() and row.locator(".rthumb").get_attribute("aria-hidden") == "true"
+        assert row.locator("b").inner_text() == title and row.locator(".tag").inner_text() == tag and row.locator("small").inner_text() == by, row.inner_text()
+        rb, tb, tg, sm, bt = (row.bounding_box(), row.locator("b").bounding_box(), row.locator(".tag").bounding_box(), row.locator("small").bounding_box(), row.locator("button").bounding_box())
+        assert abs((tg["y"] + tg["height"] / 2) - (tb["y"] + tb["height"] / 2)) < 12 and tg["x"] > tb["x"], "tag on the title line"
+        assert sm["y"] >= tb["y"] + tb["height"] - 2, "requested-by line under the title"
+        assert bt["x"] + bt["width"] >= rb["x"] + rb["width"] - 24 and abs((bt["y"] + bt["height"] / 2) - (rb["y"] + rb["height"] / 2)) < 6, ("Retry at the row end", rb, bt)
+    assert p.locator(".panel>.card:has(h3:text-is('Next run')) button:text-is('Retry schedule')").count() == 1 and p.locator(".panel>.card:has(h3:text-is('Next run')) svg").count() >= 1
+    hist = p.locator(".panel>.card:has(h3:text-is('Last runs')) .opt"); assert hist.count() == 4
+    t = hist.all_inner_texts(); assert "found 2, sent again 2" in t[0] and "found 1, sent again 0, still failed 1" in t[1] and "Could not reach Seerr" in t[3], t
+    assert "found 1, sent again 1" in t[2] and "still failed" not in t[2], "still failed 5 > found 1 is not shown"
+    for mode, want in (("empty", "Nothing failed"), ("error", "Seerr returned an error")):   # empty and error states live inside the same card
+        q = open_page(b, 1280, mode=mode); goto(q, "Requests"); q.wait_for_selector(".panel>.card .empty"); assert want in q.inner_text(".panel>.card:first-child") and look(q)["loose"] == 0
+def t_mcux3_10_ac3_requests(b):   # AC-3, page 390: Requests has no sideways scroll, big controls, Retry reachable
+    for mode in ("failed", "empty", "error"):
+        p = open_page(b, 390, mode=mode); goto(p, "Requests"); p.wait_for_selector(".panel>.card .rrow,.panel>.card .empty"); p.wait_for_timeout(150)
+        assert no_h_scroll(p), (mode, "sideways scroll"); assert short_controls(p) == [], (mode, short_controls(p)); assert small_hits(p) == [], small_hits(p)
+        if mode == "failed":
+            for i in range(2): bt = p.locator(".rrow button").nth(i).bounding_box(); assert bt["x"] >= 0 and bt["x"] + bt["width"] <= 390 and bt["height"] >= 43.5, bt
+def t_mcux3_10_ac4_requests(b):   # AC-4: WCAG AA text in light and dark, and no key-shaped value anywhere
+    for w in (1280, 390):
+        for mode in ("failed", "empty", "error"):
+            p = open_page(b, w, mode=mode); goto(p, "Requests"); p.wait_for_selector(".panel>.card .rrow,.panel>.card .empty"); p.wait_for_timeout(150)
+            for name in ("light", "dark"):
+                theme(p, name); res = p.evaluate(CONTRAST.replace("#nav *", "#content *:not(:disabled),#hact *:not(:disabled),#title,#sub")); assert len(res) >= 5, res
+                bad = [r for r in res if r[1] < 4.5]; assert not bad, (w, mode, name, bad)
+            assert FAKE_KEY not in p.evaluate(LEAK), "a key-shaped value is on the page"
