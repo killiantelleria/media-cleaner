@@ -45,10 +45,12 @@ def t_mcux3_9_ac1(b):   # title, no TV tab or switch, the collection groups with
         assert not p.errors and no_h_scroll(p)
 
 def t_mcux3_9_ac2(b):   # ticks per film and per collection, the button count, the modal and the exact ids; blocked films stay disabled with the reason
-    p = org(b, 1280); assert sorted(ticked(p)) == sorted(f["film"] for f in PLAN if f["id"] in IDS), "1.1.1 behaviour kept: every film that can move is ticked on open"
-    assert move_btn(p).inner_text() == "Move 8 films into their own folders"
-    clear(p); assert ticked(p) == [] and move_btn(p).is_disabled() and move_btn(p).inner_text() == "Move 0 films into their own folders"
-    p.check(".org input[aria-label='Ember Saga: Ash (2009)']"); assert move_btn(p).inner_text() == "Move 1 films into their own folders" and not move_btn(p).is_disabled()
+    p = org(b, 1280); assert ticked(p) == [], "nothing is ticked for you on open (owner rule)"
+    assert move_btn(p).is_disabled() and move_btn(p).inner_text() == "Move 0 films into their own folders", "the bar at 0 selected: primary button disabled"
+    assert p.locator(".org .obar button[aria-label='Clear selection']").is_disabled()
+    p.check(".org input[aria-label='Ember Saga: Ash (2009)']"); assert move_btn(p).inner_text() == "Move 1 film into its own folder" and not move_btn(p).is_disabled()
+    move_btn(p).click(); p.wait_for_selector("#modal.show"); assert p.inner_text("#modal h2") == "Move 1 film?" and p.inner_text("#modal .btn.primary") == "Move 1 film" and "1 films" not in p.inner_text("#modal .box")
+    p.click("#modal button:text-is('Cancel')"); p.wait_for_selector("#modal:not(.show)", state="attached")
     p.check(".org input[aria-label='Tick all of Lantern Trilogy']"); assert move_btn(p).inner_text() == "Move 4 films into their own folders"
     assert p.is_checked(".org input[aria-label='Lantern Trilogy Part 2 (2014)']")
     p.uncheck(".org input[aria-label='Lantern Trilogy Part 2 (2014)']"); assert move_btn(p).inner_text() == "Move 3 films into their own folders"
@@ -57,9 +59,9 @@ def t_mcux3_9_ac2(b):   # ticks per film and per collection, the button count, t
     assert ticked(p) == ["Ember Saga: Ash (2009)"], ticked(p)
     blocked = p.locator(".org .opt:has(input[aria-label='Coastline (2005)'])"); assert blocked.locator("input").is_disabled() and "Coastline (2005).mkv already exists there" in blocked.inner_text()
     p.check(".org input[aria-label='Tick all of Coastline Collection']"); assert not p.is_checked(".org input[aria-label='Coastline (2005)']") and move_btn(p).inner_text() == "Move 4 films into their own folders"   # the collection tick skips the blocked film
-    p.click(".org .obar button:text-is('Select all 8')"); assert len(ticked(p)) == 8 and sorted(ticked(p)) == sorted(f["film"] for f in PLAN if f["id"] in IDS)
+    p.click(".org .obar button:text-is('Select all 8')"); assert len(ticked(p)) == 8 and sorted(ticked(p)) == sorted(f["film"] for f in PLAN if f["id"] in IDS) and not p.is_checked(".org input[aria-label='Coastline (2005)']")   # every movable film, never the blocked one
     clear(p); p.check(".org input[aria-label='Tick all of Ember Saga']"); p.check(".org input[aria-label='Coastline Rising (2011)']")
-    n = len(posted("/api/split")); move_btn(p).click(); p.wait_for_selector("#modal.show"); box = p.inner_text("#modal .box"); assert "Move 3 films" in box and "undo" in box.lower(), box
+    n = len(posted("/api/split")); move_btn(p).click(); p.wait_for_selector("#modal.show"); box = p.inner_text("#modal .box"); assert p.inner_text("#modal h2") == "Move 3 films?" and p.inner_text("#modal .btn.primary") == "Move 3 films" and "undo" in box.lower(), box
     p.click("#modal button:text-is('Cancel')"); p.wait_for_selector("#modal:not(.show)", state="attached"); assert len(posted("/api/split")) == n, "Cancel posts nothing"
     move_btn(p).click(); p.click("#modal .btn.primary"); p.wait_for_function("document.querySelectorAll('.org .opt').length>0"); p.wait_for_timeout(300)
     sent = posted("/api/split"); assert len(sent) == n + 1 and sorted(sent[-1]["ids"]) == ["c3", "e1", "e2"] and list(sent[-1]) == ["ids"], sent[-1]
@@ -74,7 +76,7 @@ def t_mcux3_9_ac3(b):   # Undo the last move posts /api/split-undo; read-only di
     p = org(b, 1280, undo=None); assert p.get_by_role("button", name="Undo the last move").count() == 0, "no undo record, no button"
     p = org(b, 390, readOnly=True); assert "preview" in p.inner_text("#title")
     assert p.get_by_role("button", name="Undo the last move").is_disabled() and move_btn(p).is_disabled()
-    clear(p); p.check(".org input[aria-label='Ember Saga: Ash (2009)']"); assert move_btn(p).is_disabled(), "preview: Move stays disabled even with films ticked"
+    p.check(".org input[aria-label='Ember Saga: Ash (2009)']"); assert move_btn(p).is_disabled(), "preview: Move stays disabled even with films ticked"
     n = len(S["calls"]); move_btn(p).click(force=True); p.wait_for_timeout(200); assert len(S["calls"]) == n and not p.locator("#modal.show").count()
     assert not p.errors
 
