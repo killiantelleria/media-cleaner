@@ -15,23 +15,27 @@ const hue=s=>[...s].reduce((h,c)=>(h*31+c.charCodeAt(0))%360,7);
 function h(tag,props={},...kids){const e=Object.assign(document.createElement(tag),props); e.append(...kids); return e}
 const api=async(path,body)=>(await fetch('api/'+path,{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:JSON.stringify(body||{})})).json();
 const LIBS=['tv','movies','junk'];
+let hCur=history.state&&Number.isInteger(history.state.i)?history.state.i:0;   // the index of the history entry we show (kept in history.state): Back with unsaved Settings can undo its step exactly
+history.replaceState({i:hCur},'');
 let fromHash=false;   // set while boot.js follows Back / Forward: the address is already right
 function go(t){
  if(tab==='settings'&&dirty&&t!=='settings')return modal('Leave without saving?','The changes you made in Settings are not saved yet.','Leave','primary',()=>{dirty=false; go(t)});
+ closeModal(false);   // a confirmation belongs to the page it opened on: a page change (menu, Back, a hash edit) closes it
  if($('toast').dataset.stay)$('toast').classList.remove('show'); if(t==='organise')splitPlan=null; if(t==='settings'&&tab!=='settings'){draft=null;dirty=false;connDraft={}} if(t==='requests')reqLoaded=false; tab=t;cat=null;closeDrawer();SEL.reset(); if(t==='tv'||t==='movies')pickSafe();
- if(!fromHash&&location.hash!=='#'+t)history.pushState(null,'','#'+t);   // the page is in the address: a reload comes back to it and Back / Forward switch pages (boot.js listens to hashchange)
+ if(!fromHash&&location.hash!=='#'+t){hCur=(hCur===null?0:hCur)+1; history.pushState({i:hCur},'','#'+t)}   // the page is in the address: a reload comes back to it and Back / Forward switch pages (boot.js listens to hashchange)
  render()}
 const PAGES={};   // tab -> {render}: tv and movies use the library renderer below; junk.js, organise.js, requests.js and settings.js add their own
 function renderLibrary(){$('bar').className='bar'; $('bar').style.display=''; renderHead(); renderBanner(); renderStrip(); renderFilters(); renderGrid(viewGroups()); renderBar(); renderDrawer()}
 PAGES.tv={render:renderLibrary}; PAGES.movies={render:renderLibrary};
 function render(){renderNav(); document.querySelector('.search').hidden=!LIBS.includes(tab); return PAGES[tab].render()}
 let mOpener=null;   // the control that opened the dialog: it gets the focus back on Cancel, Esc and OK
-function closeModal(){const m=$('modal'); if(!m.classList.contains('show'))return; m.classList.remove('show'); const o=mOpener; mOpener=null; if(o&&o.isConnected&&!o.disabled)o.focus()}
+function closeModal(back=true){const m=$('modal'); if(!m.classList.contains('show'))return; m.classList.remove('show'); const o=mOpener; mOpener=null; if(m.contains(document.activeElement))document.activeElement.blur(); if(!back)return;
+ if(o&&o.isConnected&&!o.disabled)o.focus(); else if(LIBS.includes(tab)&&typeof kBack==='function')kBack(); if(document.activeElement===document.body||!document.activeElement){const mn=$('main'); mn.tabIndex=-1; mn.focus({preventScroll:true})}}   // the opener is gone or off: the grid, else the page
 function modal(title,text,okText,okClass,onOk,word){
  const m=$('modal'); if(!m.classList.contains('show')){const a=document.activeElement; mOpener=a&&a!==document.body&&!m.contains(a)?a:null}
  const ok=h('button',{className:'btn '+okClass,textContent:okText,onclick:()=>{closeModal();onOk()}}), cancel=h('button',{className:'btn',textContent:'Cancel',onclick:closeModal});
- const box=h('div',{className:'box',role:'alertdialog'},h('h2',{id:'modal-title',textContent:title}),h('p',{textContent:text})); box.setAttribute('aria-modal','true'); box.setAttribute('aria-labelledby','modal-title');
- if(word){ok.disabled=true; const i=h('input',{placeholder:'Type '+word+' to confirm',autocomplete:'off',oninput:()=>ok.disabled=i.value!==word}); box.append(i)}
+ const box=h('div',{className:'box',role:'alertdialog'},h('h2',{id:'modal-title',textContent:title}),h('p',{id:'modal-text',textContent:text})); box.setAttribute('aria-modal','true'); box.setAttribute('aria-describedby','modal-text'); box.setAttribute('aria-labelledby','modal-title');
+ if(word){ok.disabled=true; const i=h('input',{placeholder:'Type '+word+' to confirm',autocomplete:'off',ariaLabel:'Type '+word+' to confirm',oninput:()=>ok.disabled=i.value!==word}); box.append(i)}
  box.append(h('div',{className:'actions'},cancel,ok)); m.replaceChildren(box); m.classList.add('show'); (box.querySelector('input')||cancel).focus();   // the safe choice has the focus: a stray Enter must not move or delete anything
 }
 document.addEventListener('keydown',e=>{   // Tab stays inside the open dialog and wraps both ways

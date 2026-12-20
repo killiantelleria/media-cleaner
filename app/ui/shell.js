@@ -15,7 +15,7 @@ function renderNav(){
  const nav=$('nav'), on=document.activeElement, fk=on&&nav.contains(on)?on.dataset.k:null; nav.replaceChildren();
  const btn=(k,label,cls,fn)=>{const b=h('button',{className:cls,title:label,onclick:fn}); b.dataset.k=k; b.setAttribute('aria-label',label); return b};
  const item=(k,label,icon,count,badge)=>{const b=btn(k,label,'nav'+(tab===k?' on':''),()=>{setMenu(false,true); go(k)}); if(tab===k)b.setAttribute('aria-current','page');
-  if(count!=null)b.setAttribute('aria-label',label+', '+count+(badge?' failed':' files')); b.innerHTML=(ICON[icon]?svg(icon):msvg(icon))+'<span>'+label+'</span>'; if(count!=null)b.append(h('small',{className:badge?'badge':'',textContent:count})); list.append(b)};
+  if(count!=null)b.setAttribute('aria-label',label+', '+count+(badge?' failed':count===1?' file':' files')); b.innerHTML=(ICON[icon]?svg(icon):msvg(icon))+'<span>'+label+'</span>'; if(count!=null)b.append(h('small',{className:badge?'badge':'',textContent:count})); list.append(b)};
  const list=h('nav',{className:'mitems'}); list.setAttribute('aria-label','Pages');
  [['tv','TV shows'],['movies','Movies'],['junk','Junk']].forEach(([k,t])=>item(k,t,k,files.filter(f=>k==='junk'?f.junked:(!f.junked&&f.lib===k)).length));
  item('organise','Organise','folder'); if(seerrInfo.set)item('requests','Requests','req',seerrInfo.failed>0?seerrInfo.failed:null,true); item('settings','Settings','gear');
@@ -34,6 +34,6 @@ function actions(...extra){
  $('hact').replaceChildren(...extra,...(plexSet&&[...LIBS,'organise'].includes(tab)?[px]:[]))}
 function renderHead(){
  const all=inTab(); $('title').textContent={tv:'TV shows',movies:'Movies',junk:'Junk'}[tab]+(readOnly?' (preview, nothing can change)':'');
- $('sub').textContent=tab==='junk'?(all.length?all.length+' files waiting, '+sz(total(all))+'. Restore them or delete them for good.':'Cleaned files wait here until you delete them.')
-  :all.length+' files to review in '+groupsOf(all).size+' titles. Safe junk is suggested, never ticked for you.';
+ $('sub').textContent=tab==='junk'?(all.length?nf(all.length,'file')+' waiting, '+sz(total(all))+'. Restore them or delete them for good.':'Cleaned files wait here until you delete them.')
+  :nf(all.length,'file')+' to review in '+nf(groupsOf(all).size,'title')+'. Safe junk is suggested, never ticked for you.';
  actions()}
