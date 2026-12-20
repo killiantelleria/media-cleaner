@@ -12,19 +12,20 @@ const SEL={add(ids){ids.forEach(i=>picked.add(i))}, remove(ids){ids.forEach(i=>p
 const sico=d=>'<svg viewBox="0 0 24 24" aria-hidden="true">'+d+'</svg>';
 let bu=null;   // the bar's nodes are kept between renders and only updated, so keyboard focus stays on a button that was pressed
 const picks=()=>inTab().filter(f=>picked.has(f.id));
+const hiddenOf=s=>{const on=new Set(viewGroups().map(g=>g[0])); return s.filter(f=>!on.has(f.group))};   // picked files of titles the search or the Show filter hides: a pick the user cannot see
 function buildBar(bar,jk){
  const btn=(cls,text,fn,title)=>h('button',{className:'btn'+cls,textContent:text,title:title||'',onclick:fn});
  const clear=h('button',{className:'ibtn',ariaLabel:'Clear selection',title:'Clear selection',onclick:()=>{SEL.reset(); repaint()}}); clear.innerHTML=sico('<path d="M6 6l12 12M18 6 6 18"/>');
  const b={jk,sum:h('b'),det:h('span'),selAll:h('button',{className:'linkbtn',onclick:()=>{SEL.selectAllSafe(); repaint()}}),clear,row2:h('div',{className:'row2'})}; b.row1=h('div',{className:'row1'},h('div',{className:'sum'},b.sum,b.det),b.selAll,clear);
- if(jk){b.del=btn(' danger','',askDelete,'Deletes everything in Junk, not only the titles you ticked'); b.main=btn(' primary','',()=>send('restore',{paths:picks().map(f=>f.path)},'restored')); b.row2.append(b.del,h('span',{className:'sep'}),b.main)}
- else{b.keep=btn('','Keep',()=>ignoreFiles(picks()),'These files will stop appearing in the lists'); b.main=btn(' primary','',()=>askClean(picks())); b.row2.append(b.keep,b.main)}
+ if(jk){b.del=btn(' danger','',askDelete,'Deletes everything in Junk, not only the titles you ticked'); b.main=btn(' primary','',()=>askRestore(picks())); b.row2.append(b.del,h('span',{className:'sep'}),b.main)}
+ else{b.keep=btn('','Keep',()=>askKeep(picks()),'These files will stop appearing in the lists'); b.main=btn(' primary','',()=>askClean(picks())); b.row2.append(b.keep,b.main)}
  bar.replaceChildren(b.row1,h('span',{className:'sep'}),b.row2); return b}
 function renderBar(){   // the sticky bar: hidden when nothing is picked; library, and Junk variant
  const bar=$('bar'), s=picks(), jk=tab==='junk'; bar.className='bar sel'+(jk?' jk':'');
  if(!s.length){bar.style.display='none'; return}
  bar.style.display=''; if(!bu||bu.jk!==jk||bar.firstChild!==bu.row1)bu=buildBar(bar,jk);
- const risky=s.filter(f=>!safeHere(f)).length, ok=viewGroups().filter(([,l])=>SEL.stateOf(l)!=='review'), all=ok.length>0&&ok.every(([,l])=>SEL.stateOf(l)==='ticked'), F=nf(s.length,'file');
- bu.sum.textContent=new Set(s.map(f=>f.group)).size+' selected'; bu.det.textContent=F+' · '+sz(total(s))+(jk?'':risky?', including '+risky+' you chose':' safe junk');
+ const risky=s.filter(f=>!safeHere(f)).length, ok=viewGroups().filter(([,l])=>SEL.stateOf(l)!=='review'), all=ok.length>0&&ok.every(([,l])=>SEL.stateOf(l)==='ticked'), F=nf(s.length,'file'), hid=hiddenOf(s).length;
+ bu.sum.textContent=new Set(s.map(f=>f.group)).size+' selected'; bu.det.textContent=F+' · '+sz(total(s))+(jk?'':risky?', including '+risky+' you chose':' safe junk')+(hid?', '+hid+' hidden by your search or filter':'');
  bu.selAll.textContent=all?'All '+ok.length+' selected':'Select all '+ok.length; bu.selAll.classList.toggle('done',all); bu.selAll.disabled=!ok.length;
  bu.main.textContent=jk?'Restore '+F:'Move '+F+' to Junk'; if(jk)bu.del.textContent='Delete all junk ('+nf(inTab().length,'file')+')...';   // Delete acts on ALL of Junk, so it shows the whole-Junk count
  bar.querySelectorAll('button').forEach(x=>{x.disabled=x===bu.selAll?!ok.length:false})   // send() disables the bar while it works

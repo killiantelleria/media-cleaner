@@ -45,7 +45,7 @@ document.addEventListener('keydown',e=>{
  if(e.altKey||mod||!e.target.closest||!e.target.closest(KC))return;
  const v=kView(), i=v.findIndex(x=>x.ctl===e.target); if(i<0)return; const x=v[i];
  if(k.startsWith('Arrow')){e.preventDefault(); const j=kNext(v,i,k); if(j===i)return;
-  if(e.shiftKey){const fresh=kAt(v)<0; if(fresh)kAnchor={name:x.name,on:true,tab}; kSpan(v,fresh?i:i+Math.sign(j-i),j,kAnchor.on); repaint()}   // Shift+Arrow: move, then apply the anchor state to what it passed and reached
+  if(e.shiftKey){const a=kAt(v), fresh=a<0; if(fresh)kAnchor={name:x.name,on:true,tab}; kSpan(v,fresh?i:a,j,kAnchor.on); kHide(); repaint()}   // Shift+Arrow: the same range as a shift-click, from the anchor (the last plain tick) to the new focus; with no anchor, from here
   kFocus(v,j)}
  else if(k===' '){e.preventDefault(); if(!e.repeat){if(e.shiftKey)kRange(v,i); else if(x.cb)x.cb.click()}}
  else if(k==='Enter'){e.preventDefault(); if(!e.repeat)openDrawer(x.name)}

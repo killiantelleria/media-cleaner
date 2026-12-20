@@ -15,20 +15,29 @@ const hue=s=>[...s].reduce((h,c)=>(h*31+c.charCodeAt(0))%360,7);
 function h(tag,props={},...kids){const e=Object.assign(document.createElement(tag),props); e.append(...kids); return e}
 const api=async(path,body)=>(await fetch('api/'+path,{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:JSON.stringify(body||{})})).json();
 const LIBS=['tv','movies','junk'];
+let fromHash=false;   // set while boot.js follows Back / Forward: the address is already right
 function go(t){
  if(tab==='settings'&&dirty&&t!=='settings')return modal('Leave without saving?','The changes you made in Settings are not saved yet.','Leave','primary',()=>{dirty=false; go(t)});
- if($('toast').dataset.stay)$('toast').classList.remove('show'); if(t==='organise')splitPlan=null; if(t==='settings'&&tab!=='settings'){draft=null;dirty=false;connDraft={}} if(t==='requests')reqLoaded=false; tab=t;cat=null;closeDrawer();SEL.reset(); if(t==='tv'||t==='movies')pickSafe(); render()}
+ if($('toast').dataset.stay)$('toast').classList.remove('show'); if(t==='organise')splitPlan=null; if(t==='settings'&&tab!=='settings'){draft=null;dirty=false;connDraft={}} if(t==='requests')reqLoaded=false; tab=t;cat=null;closeDrawer();SEL.reset(); if(t==='tv'||t==='movies')pickSafe();
+ if(!fromHash&&location.hash!=='#'+t)history.pushState(null,'','#'+t);   // the page is in the address: a reload comes back to it and Back / Forward switch pages (boot.js listens to hashchange)
+ render()}
 const PAGES={};   // tab -> {render}: tv and movies use the library renderer below; junk.js, organise.js, requests.js and settings.js add their own
 function renderLibrary(){$('bar').className='bar'; $('bar').style.display=''; renderHead(); renderBanner(); renderStrip(); renderFilters(); renderGrid(viewGroups()); renderBar(); renderDrawer()}
 PAGES.tv={render:renderLibrary}; PAGES.movies={render:renderLibrary};
 function render(){renderNav(); document.querySelector('.search').hidden=!LIBS.includes(tab); return PAGES[tab].render()}
+let mOpener=null;   // the control that opened the dialog: it gets the focus back on Cancel, Esc and OK
+function closeModal(){const m=$('modal'); if(!m.classList.contains('show'))return; m.classList.remove('show'); const o=mOpener; mOpener=null; if(o&&o.isConnected&&!o.disabled)o.focus()}
 function modal(title,text,okText,okClass,onOk,word){
- const m=$('modal'); const done=()=>m.classList.remove('show');
- const ok=h('button',{className:'btn '+okClass,textContent:okText,onclick:()=>{done();onOk()}});
- const box=h('div',{className:'box',role:'alertdialog'},h('h2',{textContent:title}),h('p',{textContent:text}));
+ const m=$('modal'); if(!m.classList.contains('show')){const a=document.activeElement; mOpener=a&&a!==document.body&&!m.contains(a)?a:null}
+ const ok=h('button',{className:'btn '+okClass,textContent:okText,onclick:()=>{closeModal();onOk()}}), cancel=h('button',{className:'btn',textContent:'Cancel',onclick:closeModal});
+ const box=h('div',{className:'box',role:'alertdialog'},h('h2',{id:'modal-title',textContent:title}),h('p',{textContent:text})); box.setAttribute('aria-modal','true'); box.setAttribute('aria-labelledby','modal-title');
  if(word){ok.disabled=true; const i=h('input',{placeholder:'Type '+word+' to confirm',autocomplete:'off',oninput:()=>ok.disabled=i.value!==word}); box.append(i)}
- box.append(h('div',{className:'actions'},h('button',{className:'btn',textContent:'Cancel',onclick:done}),ok)); m.replaceChildren(box); m.classList.add('show'); (box.querySelector('input')||ok).focus();
+ box.append(h('div',{className:'actions'},cancel,ok)); m.replaceChildren(box); m.classList.add('show'); (box.querySelector('input')||cancel).focus();   // the safe choice has the focus: a stray Enter must not move or delete anything
 }
+document.addEventListener('keydown',e=>{   // Tab stays inside the open dialog and wraps both ways
+ const m=$('modal'); if(e.key!=='Tab'||!m.classList.contains('show'))return;
+ const f=[...m.querySelectorAll('button,input')].filter(x=>!x.disabled&&x.getClientRects().length), i=f.indexOf(document.activeElement);
+ if(f.length&&(i<0||(e.shiftKey&&i===0)||(!e.shiftKey&&i===f.length-1))){e.preventDefault(); f[e.shiftKey?f.length-1:0].focus()}},true);
 let timer; function toast(text,undo,stay){const t=$('toast'); t.replaceChildren(h('span',{textContent:text})); if(undo)t.append(h('button',{textContent:'Undo',onclick:()=>{undo();t.classList.remove('show')}})); t.classList.add('show'); clearTimeout(timer); t.dataset.stay=stay?'1':''; if(stay)t.append(h('button',{ariaLabel:'Dismiss',title:'Dismiss',style:'flex:none;width:44px;height:44px;margin:-10px -8px -10px 0;display:grid;place-items:center;text-decoration:none',innerHTML:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>',onclick:()=>t.classList.remove('show')})); else timer=setTimeout(()=>t.classList.remove('show'),6000)}   // a persistent toast has a Dismiss X and goes when you change page (go)
 async function load(silent){
  if(!silent)$('content').innerHTML='<div class="empty"><b>Scanning your library</b>This can take a minute.</div>';

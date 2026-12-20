@@ -1,11 +1,19 @@
 /* actions.js: the calls that change files: move to Junk, restore, delete, keep (ignore), join. Move and Keep report through the banner (banner.js). */
+const HIDDEN=' from titles hidden by your search or filter';   // picks the user cannot see are named in every dialog (never act silently on them)
 function askClean(s){
- const videos=s.filter(f=>f.cat==='dup'||f.cat==='extra').length;
+ const videos=s.filter(f=>f.cat==='dup'||f.cat==='extra').length, hid=hiddenOf(s).length;
  const dk=f=>f.group+'|'+(f.dupkey||''); const tk=new Map(), al=new Map(); s.filter(f=>f.cat==='dup').forEach(f=>tk.set(dk(f),(tk.get(dk(f))||0)+1)); files.filter(f=>!f.junked&&f.lib===tab&&f.cat==='dup').forEach(f=>al.set(dk(f),(al.get(dk(f))||0)+1)); const lost=[...tk].filter(([k,n])=>n===al.get(k)).length;
- modal('Move '+s.length+' files to Junk?',sz(total(s))+' in total'+(videos?', including '+videos+' videos you ticked yourself':'')+'. Nothing is deleted and you can restore them.'+(lost?' WARNING: in '+lost+' title(s) you ticked every duplicate copy, so no copy would remain.':''),'Move to Junk','primary',()=>{
+ const inc=[hid?nf(hid,'file')+HIDDEN:'',videos?nf(videos,'video')+' you ticked yourself':''].filter(Boolean);
+ modal('Move '+nf(s.length,'file')+' to Junk?',sz(total(s))+' in total'+(inc.length?', including '+inc.join(', and '):'')+'. Nothing is deleted and you can restore them.'+(lost?' WARNING: in '+lost+' title(s) you ticked every duplicate copy, so no copy would remain.':''),'Move to Junk','primary',()=>{
   closeDrawer(); send('quarantine',{lib:tab,paths:[...new Set(s.map(f=>f.path))]},'moved to Junk')});
 }
-function askDelete(){const all=inTab(); modal('Delete '+all.length+' files for good?','This deletes everything in Junk ('+nf(all.length,'file')+'), not only the titles you ticked. This frees '+sz(total(all))+' and cannot be undone.','Delete','danger',()=>{send('delete',{},'deleted')},'DELETE')}
+function askKeep(s){   // Keep acts at once, unless some of the picks are hidden: then it says so first
+ const hid=hiddenOf(s).length; if(!hid)return ignoreFiles(s);
+ modal('Keep '+nf(s.length,'file')+'?','They will stop showing up in the lists, including '+nf(hid,'file')+HIDDEN+'. Undo is offered right after.','Keep','primary',()=>ignoreFiles(s))}
+function askRestore(s){
+ const hid=hiddenOf(s).length; if(!hid)return send('restore',{paths:s.map(f=>f.path)},'restored');
+ modal('Restore '+nf(s.length,'file')+'?',sz(total(s))+' goes back to the library folders, including '+nf(hid,'file')+HIDDEN+'.','Restore','primary',()=>send('restore',{paths:s.map(f=>f.path)},'restored'))}
+function askDelete(){const all=inTab(); modal('Delete '+nf(all.length,'file')+' for good?','This deletes everything in Junk ('+nf(all.length,'file')+'), not only the titles you ticked. This frees '+sz(total(all))+' and cannot be undone.','Delete','danger',()=>{send('delete',{},'deleted')},'DELETE')}
 const failedOf=(paths,errs)=>new Set([...paths].filter(p=>errs.some(e=>e.startsWith(p+': '))));   // a path with ': ' in it still matches: by prefix, never by splitting the message
 async function send(what,body,verb){   // Move to Junk reports through the banner (busy line, then the Undo banner); the other calls through the toast
  const paths=new Set(body.paths||[]), mv=what==='quarantine', lib=tab, before=new Set(files.filter(f=>f.junked).map(f=>f.path));   // before: what was already in Junk
@@ -20,7 +28,7 @@ async function send(what,body,verb){   // Move to Junk reports through the banne
  else if(what==='restore')mutate(f=>!(f.junked&&paths.has(f.path)&&!failed.has(f.path)));
  else if(what==='delete')mutate(f=>!f.junked);
  SEL.reset(); if(tab==='tv'||tab==='movies')pickSafe();
- if(!mv)toast(msg?r.done+' '+verb+'. '+msg:r.done+' files '+verb);
+ if(!mv)toast(msg?r.done+' '+verb+'. '+msg:nf(Number(r.done)||0,'file')+' '+verb);
  else if(known){if(UB.tok===tok)bannerShow({kind:'move',lib,paths:ok,files:done,asked:paths.size,size:total(moved),titles:new Set(moved.map(f=>f.group)).size,err:msg}); else bannerIdle(bid)}
  render(); let fresh=true; try{await load(true)}catch(e){fresh=false}   // the page already shows the result; the full scan only confirms it in the background
  if(mv&&!known){
