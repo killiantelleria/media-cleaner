@@ -62,6 +62,12 @@ Conductor: merge lane/MCUX3-7 into batch/MC-UX-3 and run the full suite on the m
   RED: python scratch/run.py test_ui_banner -> exit 1: r2_keep_replies (full 3-path Undo), f1_keep_already_ignored, f2_refresh_fails, f3_undo_count_from_server TimeoutError, f4_newer_banner_wins (stale banner), f6_error_field ("Nothing was moved")
   GREEN: python tests/test_ui.py -> exit 0 (82 ok); python tests/test_app.py -> exit 0
 
+## Fix round 3 (review of the merged banner)
+- R1 Keep Undo refreshes the lists; R2 repeated identical Undo failure keeps a working button (UB.shown reset in bannerShow); O3 Undo refreshes even when replaced, un-awaited loads get .catch; tok guard on the known-branch banners (token taken when the request left; send and ignoreFiles carry X-Mc-Own so the hook leaves them alone):
+  RED: python scratch/run.py test_ui_banner -> exit 1: g1_keep_undo_refreshes, g2_repeated_undo_failure, g3_undo_after_replace_still_refreshes TimeoutError; g4_older_reply_cannot_overwrite AssertionError; g5_no_unhandled_refresh_rejection AssertionError (promise: Failed to fetch)
+  GREEN: python tests/test_ui.py (scratch/bigq.py, listen backlog 128) -> exit 0, 98 ok; python tests/test_app.py -> exit 0
+- Trap: with many sessions running Chromium (250+ headless shells) the fake server's listen backlog of 5 refuses connections (ERR_CONNECTION_REFUSED across unrelated tests); not a product failure.
+
 ## Cleanup owed
 - C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCUX3-7 (scratch: run script, screenshots, logs)
 - no servers left running

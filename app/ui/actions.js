@@ -11,8 +11,8 @@ async function send(what,body,verb){   // Move to Junk reports through the banne
  const paths=new Set(body.paths||[]), mv=what==='quarantine', lib=tab, before=new Set(files.filter(f=>f.junked).map(f=>f.path));   // before: what was already in Junk
  bannerDrop(); const bid=mv?bannerBusy('Moving '+nf(paths.size,'file')+' to Junk...'):0; if(!mv)toast(what==='restore'?'Restoring...':'Working...',null,true);
  $('bar').querySelectorAll('button').forEach(b=>b.disabled=true);
- let r; try{r=await (await fetch('api/'+what,{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:JSON.stringify(body)})).json()}catch(e){bannerIdle(bid); toast('That did not work: '+e.message); render(); return}
- const errs=r.errors||[], msg=errs[0]||r.error||'', done=Number(r.done)||0, failed=failedOf(paths,errs), tok=UB.tok;   // tok: after the reply, so the fetch hook's own drop of this POST is already counted
+ let r, tok; try{const q=fetch('api/'+what,{method:'POST',headers:{'X-Cleaner':'1','X-Mc-Own':'1','Content-Type':'application/json'},body:JSON.stringify(body)}); tok=UB.tok; r=await (await q).json()}catch(e){bannerIdle(bid); toast('That did not work: '+e.message); render(); return}
+ const errs=r.errors||[], msg=errs[0]||r.error||'', done=Number(r.done)||0, failed=failedOf(paths,errs);   // tok (above): taken when the request left, after the fetch hook dropped the banner for it: a newer action changes it, so an older reply cannot overwrite a newer banner
  if(mv&&!done){bannerIdle(bid); toast(msg||'Nothing was moved'); render(); return}   // the server moved nothing: no banner, nothing marked as junked
  const known=!mv||done===paths.size-failed.size;   // else the failed paths are unknown (errors are capped at 20, some carry no path): the server's Junk list decides below
  const moved=files.filter(f=>!f.junked&&paths.has(f.path)&&!failed.has(f.path)), ok=[...paths].filter(p=>!failed.has(p));
@@ -21,7 +21,7 @@ async function send(what,body,verb){   // Move to Junk reports through the banne
  else if(what==='delete')mutate(f=>!f.junked);
  SEL.reset(); if(tab==='tv'||tab==='movies')pickSafe();
  if(!mv)toast(msg?r.done+' '+verb+'. '+msg:r.done+' files '+verb);
- else if(known)bannerShow({kind:'move',lib,paths:ok,files:done,asked:paths.size,size:total(moved),titles:new Set(moved.map(f=>f.group)).size,err:msg});
+ else if(known){if(UB.tok===tok)bannerShow({kind:'move',lib,paths:ok,files:done,asked:paths.size,size:total(moved),titles:new Set(moved.map(f=>f.group)).size,err:msg}); else bannerIdle(bid)}
  render(); let fresh=true; try{await load(true)}catch(e){fresh=false}   // the page already shows the result; the full scan only confirms it in the background
  if(mv&&!known){
   if(UB.tok!==tok){bannerIdle(bid); return}   // another action came in while the refresh ran: its banner stays
@@ -31,11 +31,11 @@ async function send(what,body,verb){   // Move to Junk reports through the banne
   else{bannerIdle(bid); toast(done+' moved to Junk. '+msg)}}}
 async function ignoreFiles(items){
   const paths=[...new Set(items.map(f=>f.path))], lib=items[0].lib||tab, before=new Set(ignoredList.map(i=>i.path)); closeDrawer(); bannerDrop(); let r;   // before: what was already ignored
-  try{const res=await fetch('api/ignore',{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:JSON.stringify({lib,paths})}); if(!res.ok)throw new Error('the server answered '+res.status); r=await res.json()}
+  let tok; try{const q=fetch('api/ignore',{method:'POST',headers:{'X-Cleaner':'1','X-Mc-Own':'1','Content-Type':'application/json'},body:JSON.stringify({lib,paths})}); tok=UB.tok; const res=await q; if(!res.ok)throw new Error('the server answered '+res.status); r=await res.json()}
   catch(e){toast('That did not work: '+e.message); return}
-  const errs=r.errors||[], msg=errs[0]||r.error||'', done=Number(r.done)||0, tok=UB.tok; if(!done){toast(msg||'Nothing was kept'); return}   // nothing kept: no banner, the lists stay as they are
+  const errs=r.errors||[], msg=errs[0]||r.error||'', done=Number(r.done)||0; if(!done){toast(msg||'Nothing was kept'); return}   // nothing kept: no banner, the lists stay as they are
   const gone=new Set(paths); mutate(f=>!(!f.junked&&gone.has(f.path))); SEL.reset();
-  if(done===paths.length){bannerShow({kind:'keep',lib,paths,files:done,asked:paths.length,err:msg}); render(); load(true); return}
+  if(done===paths.length){if(UB.tok===tok)bannerShow({kind:'keep',lib,paths,files:done,asked:paths.length,err:msg}); render(); load(true).catch(()=>{}); return}
   render(); let fresh=true; try{await load(true)}catch(e){fresh=false}   // some were not kept (or were already kept): the server's list says which ones this Keep ignored
   if(UB.tok!==tok)return;
   const now=paths.filter(p=>ignoredList.some(i=>i.path===p)&&!before.has(p));
