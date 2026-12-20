@@ -21,9 +21,10 @@ PLAN = [film("l1", "Lantern Trilogy", "Lantern Trilogy Part 1 (2012)", 9_800_000
 UNDO = {"when": "12 Dec 2026 10:15", "count": 11}
 IDS = ["l1", "l2", "l3", "e1", "e2", "c2", "c3", "c4"]   # every film that is not blocked
 
-def org(b, w, undo=UNDO, plan=PLAN, **state):   # open the page on the Organise plan
-    p = open_page(b, w, **state); body = json.dumps({"items": plan, "undo": undo})
-    p.route("**/api/split", lambda r: r.fulfill(status=200, content_type="application/json", body=body) if r.request.method == "GET" else r.continue_())
+def org(b, w, undo=UNDO, plan=PLAN, **state):   # open the page on the Organise plan; p.plan is the plan the fake answers with, p.reqs the requests seen
+    p = open_page(b, w, **state); p.plan = {"items": [dict(f) for f in plan], "undo": undo}; p.reqs = []
+    p.on("request", lambda r: p.reqs.append((r.method, r.url.split("/")[-1])))
+    p.route("**/api/split", lambda r: r.fulfill(status=200, content_type="application/json", body=json.dumps(p.plan)) if r.request.method == "GET" else r.continue_())
     p.on("dialog", lambda d: (_ for _ in ()).throw(AssertionError("a native dialog opened: " + d.message)))   # the native confirm() is gone
     goto(p, "Organise"); p.wait_for_selector("#content .opt, #content .empty:has-text('Nothing to organise')"); return p
 def box(page, sel): return page.locator(sel).bounding_box()
@@ -92,3 +93,114 @@ def t_mcux3_9_ac4(b):   # phone: no small hit areas, no short controls, no sidew
             assert bar["y"] + bar["height"] <= p.evaluate("innerHeight") + 1 and (w == 390 or bar["x"] >= p.evaluate("document.getElementById('nav').getBoundingClientRect().right") - 1), (name, w, bar)
             if w == 390: assert p.locator(".org .obar .btn.primary").bounding_box()["height"] >= 43.5
     p = org(b, 390, plan=[], undo=None); assert "Every film already has its own folder" in p.inner_text("#content") and p.locator(".org .obar").count() == 0 and no_h_scroll(p)
+
+# ---- fix round (independent review of 86a5ccd): errors, in-flight lock, partial results, silent refresh, plan check, keyboard focus, plurals, hostile names, Esc ----
+UNSURE = "Could not confirm the result. Reload Organise to see the current state."
+def gets(p, name): return sum(1 for m, n in p.reqs if m == "GET" and n == name)
+def toast_text(p): p.wait_for_selector("#toast.show"); return p.inner_text("#toast")
+def toast_stays(p):   # a stay=true toast has no timer: fast-forward the page clock past the 6 s of an ordinary toast
+    p.clock.fast_forward(7500); p.wait_for_timeout(100); return p.locator("#toast.show").count() == 1
+def answer(p, path, status=200, body=None, ctype="application/json", abort=False):   # answer the POST to /api/<path> (the GETs fall back to the plan route)
+    def h(r):
+        if r.request.method != "POST": return r.fallback()
+        if abort: return r.abort()
+        r.fulfill(status=status, content_type=ctype, body=body if isinstance(body, str) else json.dumps(body))
+    p.route("**/api/" + path, h)
+def moves_ok(p):   # a server that really moves: the plan loses the ticked films and the answer counts them
+    def h(r):
+        if r.request.method != "POST": return r.fallback()
+        ids = json.loads(r.request.post_data)["ids"]; p.plan["items"] = [i for i in p.plan["items"] if i["id"] not in ids]; p.plan["undo"] = {"when": "now", "count": len(ids)}
+        r.fulfill(status=200, content_type="application/json", body=json.dumps({"done": len(ids), "errors": []}))
+    p.route("**/api/split", h)
+def pick3(p):   # Ember Saga (2) + Coastline Rising: three films ticked
+    p.check(".org input[aria-label='Tick all of Ember Saga']"); p.check(".org input[aria-label='Coastline Rising (2011)']")
+def confirm(p): move_btn(p).click(); p.wait_for_selector("#modal.show"); p.click("#modal .btn.primary")
+def bar_clear_of_toast(p): tb, bb = box(p, "#toast"), box(p, ".org .obar"); return tb["y"] + tb["height"] <= bb["y"] + 1
+
+def t_mcux3_9_fix_errors(b):   # a failed POST (network, non-JSON, 403) says so, stays up, and gives the controls back; the Undo button is usable again
+    for how in ("abort", "text", "403"):
+        p = org(b, 1280); p.clock.install(); g = gets(p, "split"); pick3(p)
+        if how == "abort": answer(p, "split", abort=True)
+        elif how == "text": answer(p, "split", body="<html>oops</html>", ctype="text/html")
+        else: answer(p, "split", status=403, body={"error": "forbidden"})
+        confirm(p); assert toast_text(p) == UNSURE, (how, toast_text(p))
+        assert toast_stays(p), how + ": the error toast stays"
+        assert bar_clear_of_toast(p), (how, "toast over the bar")
+        assert move_btn(p).is_enabled() and len(ticked(p)) == 3 and p.locator(".org .opt input:enabled").count() == 8, (how, "controls back, selection kept")
+        assert gets(p, "split") == g, "no refresh after an unconfirmed result"
+    for how in ("abort", "text", "403"):
+        p = org(b, 1280); p.clock.install(); u = p.get_by_role("button", name="Undo the last move")
+        if how == "abort": answer(p, "split-undo", abort=True)
+        elif how == "text": answer(p, "split-undo", body="nope", ctype="text/plain")
+        else: answer(p, "split-undo", status=403, body={"error": "forbidden"})
+        u.click(); assert toast_text(p) == UNSURE, (how, toast_text(p)); assert toast_stays(p)
+        assert u.is_enabled(), "Undo is usable again"
+
+def t_mcux3_9_fix_inflight(b):   # while a Move or Undo runs: ticks, Select all, Clear, Move, Undo are locked, the bar says what is happening, nothing posts twice
+    HOLD = "()=>{const f0=window.fetch.bind(window); window.__held=[]; window.fetch=(u,i)=>(i&&i.method==='POST'&&/api\\/split/.test(String(u)))?new Promise(res=>window.__held.push(()=>res(f0(u,i)))):f0(u,i)}"
+    p = org(b, 1280); p.evaluate(HOLD); pick3(p); n = len(posted("/api/split")); confirm(p); p.wait_for_function("window.__held.length===1")
+    assert "Moving 3 films..." in p.inner_text(".org .obar"), p.inner_text(".org .obar")
+    assert move_btn(p).is_disabled() and p.get_by_role("button", name="Undo the last move").is_disabled()
+    assert p.get_attribute(".org .obar button[aria-label='Clear selection']", "aria-disabled") == "true" and p.get_attribute(".org .obar button:has-text('Select all 8')", "aria-disabled") == "true"
+    assert p.locator(".org .opt input:enabled").count() == 0 and p.locator(".org .ogrp header input:enabled").count() == 0, "every tick is locked"
+    p.click(".org .opt:has(input[aria-label='Lantern Trilogy Part 1 (2012)'])", force=True); p.click(".org .obar button:has-text('Select all 8')", force=True); p.click(".org .obar button[aria-label='Clear selection']", force=True)
+    move_btn(p).click(force=True); p.get_by_role("button", name="Undo the last move").click(force=True)
+    assert len(ticked(p)) == 3 and not p.locator("#modal.show").count() and p.evaluate("window.__held.length") == 1, "nothing changed while the move runs"
+    p.evaluate("window.__held.forEach(f=>f())"); p.wait_for_function("!document.querySelector('.org .obar').innerText.includes('Moving')"); p.wait_for_timeout(300)
+    assert len(posted("/api/split")) == n + 1 and posted("/api/split-undo") == [], posted("/api/split")
+    p = org(b, 1280); p.evaluate(HOLD); p.get_by_role("button", name="Undo the last move").click(); p.wait_for_function("window.__held.length===1")
+    assert "Putting back..." in p.inner_text(".org") and move_btn(p).is_disabled() and p.get_by_role("button", name="Undo the last move").is_disabled()
+    p.get_by_role("button", name="Undo the last move").click(force=True); assert p.evaluate("window.__held.length") == 1
+    p.evaluate("window.__held.forEach(f=>f())"); p.wait_for_timeout(400); assert len(posted("/api/split-undo")) == 1
+
+def t_mcux3_9_fix_partial(b):   # some moved, some not: the numbers and the first error, and the toast stays
+    p = org(b, 1280); p.clock.install(); pick3(p); answer(p, "split", body={"done": 2, "errors": ["Coastline Rising (2011).mkv: already exists", "second problem"]}); confirm(p)
+    assert toast_text(p) == "2 moved, 1 not moved: Coastline Rising (2011).mkv: already exists", toast_text(p); assert toast_stays(p)
+    p = org(b, 1280); p.clock.install(); answer(p, "split-undo", body={"done": 8, "errors": ["Alpha.mkv: Alpha is already there"]}); p.get_by_role("button", name="Undo the last move").click()
+    assert toast_text(p) == "8 put back, 3 not put back: Alpha.mkv: Alpha is already there", toast_text(p); assert toast_stays(p)
+    p = org(b, 1280); p.clock.install(); pick3(p); answer(p, "split", body={"done": 3, "errors": []}); confirm(p)
+    assert toast_text(p) == "3 films moved"; assert not toast_stays(p), "a clean result is an ordinary toast"
+
+def t_mcux3_9_fix_refresh(b):   # after a move: toast first, one silent refresh (api/all once, the plan once), no "Scanning" wipe, no extra GET; a failed refresh says so
+    p = org(b, 1280); moves_ok(p); pick3(p)
+    p.evaluate("()=>{window.__scan=false; new MutationObserver(()=>{if(document.getElementById('content').innerText.includes('Scanning'))window.__scan=true}).observe(document.getElementById('content'),{subtree:true,childList:true,characterData:true})}")
+    g, a = gets(p, "split"), gets(p, "all"); confirm(p); p.wait_for_function("document.querySelectorAll('.org .opt').length===6"); p.wait_for_timeout(300)
+    assert toast_text(p) == "3 films moved" and gets(p, "split") == g + 1 and gets(p, "all") == a + 1, (gets(p, "split") - g, gets(p, "all") - a)
+    assert p.evaluate("window.__scan") is False, "no Scanning wipe"; assert ticked(p) == []
+    assert p.get_by_role("button", name="Undo the last move").is_enabled() and move_btn(p).is_disabled() and not p.errors
+    p = org(b, 1280); p.clock.install(); moves_ok(p); pick3(p); p.route("**/api/all", lambda r: r.abort()); confirm(p)
+    t = toast_text(p); assert t.startswith("3 films moved") and "could not refresh" in t.lower() and "Reload Organise" in t, t; assert toast_stays(p)
+    assert p.locator(".org .opt input:enabled").count() == 0, "the stale plan stays locked"
+
+def plan_reply(status, body): return lambda r: r.fulfill(status=status, content_type="application/json", body=json.dumps(body))
+def t_mcux3_9_fix_plan_check(b):   # a plan reply that is not a plan (error body, 500) is an error message, not a broken page
+    for status, body in ((200, {"error": "nope"}), (500, {"items": []}), (200, [1, 2])):
+        p = open_page(b, 1280); p.route("**/api/split", plan_reply(status, body))
+        goto(p, "Organise"); p.wait_for_selector("#content .empty:has-text('The plan did not load')"); assert p.locator(".org").count() == 0 and not p.errors, (status, p.errors)
+
+def t_mcux3_9_fix_focus(b):   # Select all and Clear keep keyboard focus when they become inactive (aria-disabled, not disabled)
+    p = org(b, 1280); p.click(".org .obar button:has-text('Select all 8')")
+    sel_all = p.locator(".org .obar button[aria-disabled=true]:has-text('All 8 selected')"); assert sel_all.count() == 1
+    p.evaluate("document.querySelector(\".org .obar button[aria-label='Clear selection']\").focus()"); p.keyboard.press("Enter")
+    assert ticked(p) == [] and p.evaluate("document.activeElement.ariaLabel") == "Clear selection", "focus stays on Clear after it empties the selection"
+    assert p.get_attribute(".org .obar button[aria-label='Clear selection']", "aria-disabled") == "true"
+    p.keyboard.press("Enter"); assert ticked(p) == [] and p.evaluate("document.activeElement.ariaLabel") == "Clear selection", "an inactive Clear ignores the key"
+    p.evaluate("[...document.querySelectorAll('.org .obar button')].find(b=>b.textContent.startsWith('Select all')).focus()"); p.keyboard.press("Enter")
+    assert len(ticked(p)) == 8 and p.evaluate("document.activeElement.textContent") == "All 8 selected", "focus stays on Select all"
+    p.keyboard.press("Space"); assert len(ticked(p)) == 8
+
+def t_mcux3_9_fix_plural(b):   # one film, one file, one folder
+    one = [film("o1", "Solo Box", "Solo (2001)", 3_000_000_000)]
+    p = org(b, 1280, plan=one, undo={"when": "1 Dec", "count": 1}); t = p.inner_text(".org")
+    assert "1 film in 1 folder" in t and "1 film · 3.0 GB" in t and "1 file moved" in t and "1 of 1 film" not in t and "Select all 1" in t, t
+    p.check(".org input[aria-label='Solo (2001)']"); assert "1 of 1 film" in p.inner_text(".org .obar") and move_btn(p).inner_text() == "Move 1 film into its own folder"
+    p.clock.install(); moves_ok(p); confirm(p); assert toast_text(p) == "1 film moved"
+    p = org(b, 1280, undo={"when": "1 Dec", "count": 1}); p.clock.install(); answer(p, "split-undo", body={"done": 1, "errors": []}); p.get_by_role("button", name="Undo the last move").click(); assert toast_text(p) == "1 file put back"
+
+def t_mcux3_9_fix_hostile_and_esc(b):   # names are text, never markup; Esc closes the confirmation and posts nothing
+    evil = film("x1", "<b id=pwn>Coll</b>", "<img src=x onerror=window.__pwn=1>", 1_000_000_000, src="<i>f</i>.mkv")
+    p = org(b, 1280, plan=[evil, film("x2", "<b id=pwn>Coll</b>", "Fine (2002)", 1_000_000_000)]); p.wait_for_timeout(300)
+    assert p.locator(".org img, .org #pwn, .org i").count() == 0 and p.evaluate("window.__pwn") is None
+    assert "<img src=x onerror=window.__pwn=1>" in p.inner_text(".org") and "<b id=pwn>Coll</b>" in p.inner_text(".org")
+    n = len(posted("/api/split")); p.check(".org input[aria-label='Fine (2002)']"); move_btn(p).click(); p.wait_for_selector("#modal.show"); p.keyboard.press("Escape")
+    p.wait_for_selector("#modal:not(.show)", state="attached"); p.wait_for_timeout(200); assert len(posted("/api/split")) == n and ticked(p) == ["Fine (2002)"]
