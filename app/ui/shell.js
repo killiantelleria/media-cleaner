@@ -5,12 +5,12 @@ const MI={folder:'<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1
  drive:'<path d="M22 12H2M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.8 4H7.2a2 2 0 0 0-1.7 1.1zM6 16h.01M10 16h.01"/>'};
 const msvg=k=>'<svg viewBox="0 0 24 24" aria-hidden="true">'+MI[k]+'</svg>';
 function menuW(){document.documentElement.style.setProperty('--menu-w',MQ.matches?'0px':rail?'72px':'248px'); $('app').classList.toggle('rail',rail&&!MQ.matches); $('nav').inert=MQ.matches}   // inert: the closed phone panel is off screen, out of the tab order and out of the reading order
-function setMenu(open,back){menuOpen=open&&MQ.matches; $('app').classList.toggle('menu-open',menuOpen); $('nav').inert=MQ.matches&&!menuOpen; $('menubtn').setAttribute('aria-expanded',menuOpen);
+function setMenu(open,back){menuOpen=open&&MQ.matches; $('app').classList.toggle('menu-open',menuOpen); $('nav').inert=MQ.matches&&!menuOpen; $('main').inert=menuOpen; menuOpen?$('main').setAttribute('aria-hidden','true'):$('main').removeAttribute('aria-hidden'); document.body.style.overflow=menuOpen?'hidden':''; $('menubtn').setAttribute('aria-expanded',menuOpen);
  if(menuOpen){const n=$('nav'); (n.querySelector('.nav.on')||n.querySelector('button')).focus()} else if(back&&MQ.matches)$('menubtn').focus()}
 $('menubtn').onclick=()=>setMenu(!menuOpen); $('navscrim').onclick=()=>setMenu(false,true);
 MQ.addEventListener('change',()=>{menuW(); setMenu(false)}); menuW();
 document.addEventListener('keydown',e=>{if(!menuOpen)return; if(e.key==='Escape'){e.stopImmediatePropagation(); e.preventDefault(); setMenu(false,true)}
- else if(e.key==='Tab'){const f=[...$('nav').querySelectorAll('button')], i=f.indexOf(document.activeElement); if(i<0||(e.shiftKey&&i===0)||(!e.shiftKey&&i===f.length-1)){e.preventDefault(); f[e.shiftKey?f.length-1:0].focus()}}},true);
+ else if(e.key==='Tab'){const f=[...$('nav').querySelectorAll('button')].filter(b=>b.getClientRects().length), i=f.indexOf(document.activeElement); if(i<0||(e.shiftKey&&i===0)||(!e.shiftKey&&i===f.length-1)){e.preventDefault(); f[e.shiftKey?f.length-1:0].focus()}}},true);
 function renderNav(){
  const nav=$('nav'), on=document.activeElement, fk=on&&nav.contains(on)?on.dataset.k:null; nav.replaceChildren();
  const btn=(k,label,cls,fn)=>{const b=h('button',{className:cls,title:label,onclick:fn}); b.dataset.k=k; b.setAttribute('aria-label',label); return b};
