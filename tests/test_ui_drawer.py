@@ -172,3 +172,64 @@ def t_mcux3_5_parts_and_junk(b):   # the 1.1.1 Join button and text stay; Junk f
     p.locator("#drawer .frow input").click(); assert p.inner_text("#drawer .foot p").startswith("1 selected here") and p.locator("#drawer .foot button.primary").inner_text().strip() == "Restore 1"
     p.click("#drawer .foot button.primary"); p.wait_for_timeout(300); assert posted("/api/restore")[-1] == {"paths": ["media/movies/Old Film/old.nfo"]}, posted("/api/restore")
     assert not p.errors, p.errors
+
+# ---- fix round after the independent review of 3f3a256 ----
+def mg(group, rel, size, cat, **kw):   # a Movies file of a title card "group" (several films may share one card)
+    return {"path": "media/movies/%s/%s" % (group, rel), "group": group, "year": "", "folder": group, "name": rel, "size": size, "cat": cat, **kw}
+def dune():   # two films of the same title (1984, 2021), each with a pair: the server gives every one dupkey "same film"
+    return [mg("Dune", "Dune.1984.1080p.BluRay.x264.mkv", 19 * 10**8, "dup", dupkey="same film", best=True), mg("Dune", "Dune.1984.720p.WEB-DL.x265.mkv", 9 * 10**8, "dup", dupkey="same film", best=False),
+            mg("Dune", "Dune.2021.2160p.BluRay.x265.mkv", 4 * 10**9, "dup", dupkey="same film", best=True), mg("Dune", "Dune.2021.720p.WEB-DL.x264.mkv", 12 * 10**8, "dup", dupkey="same film", best=False)]
+def t_mcux3_5_f1_two_films_one_card(b):   # one radio group is exactly one film: choosing a copy never selects the other film's files
+    d = dune(); p = open_movies(b, d); open_title(p, "Dune")
+    g = p.locator("#drawer [role=radiogroup]"); assert g.count() == 2 and p.locator("#drawer .copy:not(.both)").count() == 4, g.count()
+    labels = [g.nth(i).get_attribute("aria-label") for i in range(2)]; assert all(labels) and labels[0] != labels[1] and "1984" in labels[0] and "2021" in labels[1], labels
+    assert "1984" in p.inner_text("#drawer section.sect:has-text('Duplicates')") and "2021" in p.inner_text("#drawer section.sect:has-text('Duplicates')")
+    row_by_id(p, d[0]["path"]).locator("input").check(); assert picked(p) == [d[1]["path"]], picked(p)   # keep the 1984 1080p: only the 1984 720p moves
+    row_by_id(p, d[3]["path"]).locator("input").check(); assert picked(p) == sorted([d[1]["path"], d[2]["path"]]), picked(p)   # keep the 2021 720p: the 2021 2160p moves, the 1984 choice stands
+    assert row_by_id(p, d[0]["path"]).locator(".verdict").inner_text().startswith("Keep this copy") and row_by_id(p, d[2]["path"]).locator(".verdict").inner_text().startswith("Moves to Junk")
+    p.locator("#drawer [role=radiogroup] >> nth=0").locator("label:has-text('Keep both') input").check(); assert picked(p) == [d[2]["path"]], picked(p)
+    p.click("#drawer button:text-is('Keep both, never show again') >> nth=1"); p.wait_for_timeout(300)
+    assert posted("/api/ignore")[-1] == {"lib": "movies", "paths": [d[2]["path"], d[3]["path"]]}, posted("/api/ignore")   # only that film's two copies
+    odd = [mg("Odd", "1080p.mkv", 19 * 10**8, "dup", dupkey="same film", best=True), mg("Odd", "720p.mkv", 9 * 10**8, "dup", dupkey="same film", best=False)]   # no title in the names: not shown to be one film
+    p = open_movies(b, odd); open_title(p, "Odd"); assert p.locator("#drawer input[type=radio]").count() == 0 and p.locator("#drawer .frow").count() == 2
+    p.locator("#drawer .frow input >> nth=0").check(); assert picked(p) == [odd[0]["path"]], picked(p)   # plain per-file ticks
+    assert not p.errors, p.errors
+
+def t_mcux3_5_f2_destructive(b):   # the paths that move files
+    d = pair(); p = open_movies(b, d); open_title(p, "Film X")
+    assert p.locator("#drawer .foot button.primary").is_disabled() and p.inner_text("#drawer .foot p").startswith("0 selected here")   # Keep both by default: nothing to move
+    row_by_id(p, d[0]["path"]).locator("input").check(); mb = p.locator("#drawer .foot button.primary"); assert mb.inner_text().strip() == "Move 1 to Junk"
+    mb.click(); p.wait_for_selector("#modal.show"); p.keyboard.press("Escape"); p.wait_for_timeout(150)   # Esc closes the confirm alone, the drawer and the choice stay
+    assert not p.locator("#modal.show").count() and p.locator("#drawer.show").count() == 1 and picked(p) == [d[1]["path"]] and p.evaluate("openGroup") == "Film X"
+    p.locator("#drawer label:has-text('Keep both (decide later)') input").check()
+    n, m = len(posted("/api/quarantine")), len(posted("/api/ignore")); assert p.locator("#drawer .foot button.primary").is_disabled() and picked(p) == []
+    p.wait_for_timeout(200); assert len(posted("/api/quarantine")) == n and len(posted("/api/ignore")) == m   # Keep both posts nothing
+    row_by_id(p, d[0]["path"]).locator("input").check(); p.click("#drawer .foot button.primary"); p.wait_for_selector("#modal.show")
+    assert "Move 1 files to Junk?" in p.inner_text("#modal"); p.click("#modal button:text-is('Move to Junk')"); p.wait_for_timeout(400)
+    assert posted("/api/quarantine")[-1] == {"lib": "movies", "paths": [d[1]["path"]]}, posted("/api/quarantine")   # exactly the other copy
+    assert not p.locator("#drawer.show").count() and p.evaluate("openGroup") is None and not p.errors, p.errors   # the title is gone: the drawer closed cleanly
+    film = [mv("a.nfo", 10**6, "junk"), mv("b.txt", 10**6, "junk")]
+    p = open_movies(b, film); card(p, "Film X").locator(".pick input").click(); open_title(p, "Film X"); p.click("#drawer .foot button:text-is('Keep')"); p.wait_for_timeout(400)
+    assert not p.locator("#drawer.show").count() and p.evaluate("openGroup") is None and not p.errors, p.errors
+    # a risky file picked inside a collapsed season stays counted, and its season says so
+    tv = tv_show() + [tvx("Season 3/Extras.mkv", 20 * 10**6, "extra"), tvx("Season 3/e.nfo", 10**6, "junk")]
+    p = open_page(b, 1280, tv=tv); open_title(p, "Show S"); p.click("#drawer button:text-is('Expand all')")
+    p.locator("#drawer .frow:has-text('Extras.mkv') input").check(); p.click("#drawer button:text-is('Collapse all')")
+    assert picked(p) == [tv[-2]["path"]] and p.inner_text("#drawer .foot p").startswith("1 selected here")
+    s3 = p.locator("#drawer .season >> nth=2"); assert "1 selected" in s3.locator(".stog small").inner_text(), s3.inner_text()
+    p.keyboard.press("Escape"); p.wait_for_timeout(250); open_title(p, "Show S")   # reopened: the season holding the choice opens by itself
+    assert [g[0] for g in seasons(p)][2] == "Season 3" and seasons(p)[2][2] == "true" and "1 selected" in seasons(p)[2][1], seasons(p)
+    assert not p.errors, p.errors
+
+def t_mcux3_5_f3_never_selected_only_when_risky(b):   # "Never selected for you" is true only while the category is not low risk in Settings
+    st = fresh()["settings"]; st["low"]["extra"] = True; st["low"]["other"] = True
+    film = [mv("Deleted.mkv", 2 * 10**7, "extra"), mv("notes.docx", 10**5, "other")]
+    p = open_movies(b, film, settings=st); open_title(p, "Film X"); got = reasons(p)
+    assert got[film[0]["path"]] == "Video under 50 MB, such as a deleted scene" and got[film[1]["path"]] == "Not a video, subtitle or picture (.docx)", got
+    assert "SAFE" in p.inner_text("#drawer section.sect:has-text('Extras') h3")
+
+def t_mcux3_5_f9_f10_names(b):   # accessible names: Close, the pair's radio group, the footer status
+    p = open_movies(b, pair()); open_title(p, "Film X")
+    assert p.get_attribute("#drawer .close", "aria-label") == "Close" and p.locator("#drawer button:text-is('Close')").count() == 1
+    assert p.get_attribute("#drawer .foot p", "role") == "status" and p.locator("#drawer [role=radiogroup][aria-label]").count() == 1
+    assert "stop showing" in (p.get_attribute("#drawer .foot button:text-is('Keep')", "title") or "").lower()
