@@ -47,3 +47,7 @@ Conductor: merge; update or retire the two R0-only guards listed under "How to r
 
 ## Cleanup owed
 Scratch: C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCUX3-2 (screenshots, debug script) and C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCUX3-2-dbg.py. No servers left running.
+
+## Fix round (review of eabce81)
+- RED (commit after merge of batch/MC-UX-3): t_mcux3_2_ac3 AssertionError ('Tab from the last item wraps to the first', 'menubtn'); t_mcux3_2_ac7 AssertionError (--kbar-h ignored: nav y 52, not 80)
+- GREEN: focus list filtered to rendered buttons; main inert + aria-hidden and body overflow hidden while the panel is open; --kbar-h (fallback 52px); scrim literal fallback. tests/test_ui.py: only t_mcux3_1_ac4 (R0 nav snapshot) fails; tests/test_app.py: ALL TESTS PASSED.
