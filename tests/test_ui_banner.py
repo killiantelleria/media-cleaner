@@ -19,12 +19,28 @@ def stg(days):
 def server_moves(p, moved=None, errors=None, done=None):   # the fake server does not move anything: this route does what the real server does, then answers
     def h(r):
         body = r.request.post_data_json; ps = body["paths"]; ok = [x for x in ps if moved is None or x in moved]; S["calls"].append(("/api/quarantine", body))
+        S.setdefault("_orig", {}).update({f["path"]: f for f in S["tv"] if f["path"] in ok})
         S["junk"] = S.get("junk", []) + junked([f for f in S["tv"] if f["path"] in ok]); S["tv"] = [f for f in S["tv"] if f["path"] not in ok]
         errs = errors if errors is not None else [x + ": Permission denied" for x in ps if x not in ok][:20]
         r.fulfill(status=200, content_type="application/json", body=json.dumps({"done": len(ok) if done is None else done, "errors": errs}))
     p.route("**/api/quarantine", h)
+def server_restores(p, restored=None, errors=None, done=None):   # what the real server does for /api/restore: files leave Junk and come back to the library
+    def h(r):
+        body = r.request.post_data_json; ps = body.get("paths", []); ok = [x for x in ps if restored is None or x in restored]; S["calls"].append(("/api/restore", body))
+        back = [S.get("_orig", {}).get(f["path"], {**f, "cat": "junk"}) for f in S.get("junk", []) if f["path"] in ok]
+        S["tv"] = S["tv"] + back; S["junk"] = [f for f in S.get("junk", []) if f["path"] not in ok]
+        errs = errors if errors is not None else [x + ": Junk file is gone" for x in ps if x not in ok][:20]
+        r.fulfill(status=200, content_type="application/json", body=json.dumps({"done": len(ok) if done is None else done, "errors": errs}))
+    p.route("**/api/restore", h)
+def ign_item(x): return {"lib": "tv", "path": x, "group": "g", "name": "n", "cat": "junk", "when": "2026-12-20"}
+def server_ignores(p, ign, skip=()):   # the real ignore: paths not yet ignored are ignored (ign grows), done counts them, the rest is "N not found"; /api/all lists ign
+    p.route("**/api/all", lambda r, _=None: (lambda resp: r.fulfill(response=resp, json={**resp.json(), "ignored": [ign_item(x) for x in ign]}))(r.fetch()))
+    def h(r):
+        body = r.request.post_data_json; ps = body["paths"]; new = [x for x in ps if x not in ign and x not in skip]; ign.extend(new); S["calls"].append(("/api/ignore", body))
+        r.fulfill(status=200, content_type="application/json", body=json.dumps({"done": len(new), "errors": [] if len(new) == len(ps) else ["%d not found" % (len(ps) - len(new))]}))
+    p.route("**/api/ignore", h)
 def page(b, width=1280, tv=None, **kw):
-    p = open_page(b, width, tv=LIB if tv is None else tv, **kw); server_moves(p); return p
+    p = open_page(b, width, tv=LIB if tv is None else tv, **kw); server_restores(p); server_moves(p); return p
 def tick(p, title): p.locator(".poster:has(.ptitle:text-is('%s')) .pick input" % title).click()
 def move_titles(p, *titles):   # tick the titles, Move to Junk, confirm
     for t in titles: tick(p, t)
@@ -182,11 +198,11 @@ def t_mcux3_7_r1_already_in_junk(b):   # a requested path that was already in Ju
     assert sorted(seen[0]["paths"]) == sorted(others) and dup not in seen[0]["paths"], seen
 
 def t_mcux3_7_r2_keep_replies(b):   # Keep reads the reply: done is the count, errors are shown, done:0 / non-JSON / HTTP errors give a toast and no banner
-    p = page(b); reply(p, "ignore", {"done": 2, "errors": ["1 not found"]}); tick(p, "T01"); p.click("#bar button:text-is('Keep')"); wait_banner(p, "Kept 2 of 3 files")
+    t01 = paths_of(LIB, "T01"); p = page(b); server_ignores(p, [], skip={t01[2]}); tick(p, "T01"); p.click("#bar button:text-is('Keep')"); wait_banner(p, "Kept 2 of 3 files")
     assert "1 not found" in banner_text(p) and btns(p)[0] == "Undo", banner_text(p)
     seen = reply(p, "unignore", {"done": 0, "errors": ["3 not found"]}); p.click("#banner button:text-is('Undo')"); wait_banner(p, "3 not found"); assert btns(p)[0] == "Undo" and "Put back" not in banner_text(p)
     p.unroute("**/api/unignore"); seen = reply(p, "unignore", {"done": 2, "errors": ["1 not found"]}); p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 2 files")
-    assert btns(p) == ["Close this message"] and seen[0]["paths"] == paths_of(LIB, "T01")   # the count is the server's done, not path arithmetic
+    assert btns(p) == ["Close this message"] and seen[0]["paths"] == t01[:2], seen   # the Undo covers only what this Keep ignored: the two now ignored, not the third
     for what, fulfil in (("done0", dict(status=200, content_type="application/json", body='{"done":0,"errors":["preview mode: nothing was changed"]}')), ("text", dict(status=200, content_type="text/html", body="<html>oops</html>")), ("http", dict(status=500, content_type="text/plain", body="boom"))):
         p = page(b); p.route("**/api/ignore", lambda r, _=None, f=fulfil: r.fulfill(**f)); tick(p, "T01"); p.click("#bar button:text-is('Keep')"); t = toast_text(p)
         assert ("preview mode" in t if what == "done0" else "That did not work" in t), (what, t)
@@ -216,3 +232,39 @@ def t_mcux3_7_strip_only_on_library_pages(b):   # the Select all safe strip does
 def t_mcux3_7_close_button_own_css(b):   # the close button's 44 px box comes from banner.css, not from another lane's .ibtn rule
     with open(os.path.join(APP, "ui", "banner.css"), encoding="utf-8") as f: css = f.read()
     assert ".banner .ibtn" in css and "width:44px" in css.split(".banner .ibtn")[1].split("}")[0]
+
+def t_mcux3_7_f1_keep_already_ignored(b):   # one requested path was ignored earlier: this Keep's Undo never unignores it; nothing derivable = toast, no banner
+    t01 = paths_of(LIB, "T01"); ign = [t01[0]]; p = page(b); server_ignores(p, ign); seen = reply(p, "unignore", {"done": 2, "errors": []})
+    tick(p, "T01"); p.click("#bar button:text-is('Keep')"); wait_banner(p, "Kept 2 of 3 files"); p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 2 files")
+    assert seen == [{"lib": "tv", "paths": t01[1:]}], seen
+    p = page(b); server_ignores(p, [], skip=set(t01)); reply(p, "ignore", {"done": 1, "errors": ["2 not found"]}); tick(p, "T01"); p.click("#bar button:text-is('Keep')")
+    t = toast_text(p); assert "1" in t and "2 not found" in t and not has_banner(p), t   # the server's list shows none of them newly ignored
+    p = page(b); reply(p, "ignore", {"done": 3, "errors": []}); tick(p, "T01"); p.click("#bar button:text-is('Keep')"); wait_banner(p, "Kept 3 files")   # done == requested: the full list, no refresh needed
+    seen = reply(p, "unignore", {"done": 3, "errors": []}); p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 3 files"); assert seen[0]["paths"] == t01
+
+def t_mcux3_7_f2_refresh_fails(b):   # the refresh after a move with unknown failures fails: no stuck "Moving..." line, a toast says it moved but could not refresh
+    p = page(b); allp = paths_of(LIB, *T(1, 2, 3, 4, 5, 6, 7, 8, 9)); server_moves(p, moved=set(allp[:5])); p.route("**/api/all", lambda r, _=None: r.abort())
+    move_titles(p, *T(1, 2, 3, 4, 5, 6, 7, 8, 9)); t = toast_text(p); assert "moved" in t.lower() and "could not refresh" in t, t
+    p.wait_for_timeout(200); assert p.locator("#banner").inner_text().strip() == "" and not has_banner(p), banner_text(p)
+    uifake.CONSOLE_ERRORS[:] = [e for e in uifake.CONSOLE_ERRORS if "ERR_FAILED" not in e]   # the aborted refresh above was on purpose
+
+def t_mcux3_7_f3_undo_count_from_server(b):   # restore with >20 errors, or a path-less error: the count is the server's done, the banner stays with Undo over what is still in Junk
+    allp = paths_of(LIB, *T(1, 2, 3, 4, 5, 6, 7, 8, 9)); first = set(allp[:5])
+    for errs in (None, ["something odd happened"]):
+        p = page(b); move_titles(p, *T(1, 2, 3, 4, 5, 6, 7, 8, 9)); wait_banner(p, "Moved 27 files"); server_restores(p, restored=first, errors=errs)
+        p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 5 of 27 files"); t = banner_text(p); assert "Put back 27" not in t and btns(p)[0] == "Undo", t
+        n = len(posted("/api/restore")); p.click("#banner button:text-is('Undo')"); wait_post("/api/restore", n + 1); body = posted("/api/restore")[-1]
+        assert sorted(body["paths"]) == sorted(set(allp) - first), len(body["paths"])   # the second Undo covers the 22 still in Junk
+    p = page(b); move_titles(p, *T(1, 2, 3)); wait_banner(p, "Moved 9 files"); server_restores(p, restored=set(paths_of(LIB, "T01")), errors=[x + ": gone" for x in paths_of(LIB, "T02", "T03")])
+    p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 3 of 9 files")   # the known case still works: errors by path, done matches
+
+def t_mcux3_7_f4_newer_banner_wins(b):   # the unknown-branch refresh finishes after a newer action: it must not show its stale banner, and no "Moving..." line stays
+    p = page(b); allp = paths_of(LIB, *T(1, 2, 3, 4, 5, 6, 7, 8, 9)); server_moves(p, moved=set(allp[:5]))
+    p.evaluate("""()=>{const f0=window.fetch; window.fetch=(u,i)=>(window.__hold&&/api\\/all/.test(u))?new Promise(res=>{window.__held=true; window.__go=()=>res(f0(u,i))}):f0(u,i)}""")
+    p.evaluate("window.__hold=true"); move_titles(p, *T(1, 2, 3, 4, 5, 6, 7, 8, 9)); p.wait_for_function("window.__held===true")
+    p.evaluate("fetch('api/join',{method:'POST',headers:{'X-Cleaner':'1'},body:'{}'})"); p.evaluate("window.__hold=false; window.__go()"); p.wait_for_timeout(600)
+    assert not has_banner(p) and p.locator("#banner").inner_text().strip() == "", banner_text(p)
+
+def t_mcux3_7_f6_error_field(b):   # a reply with only "error" still shows that text
+    p = page(b); reply(p, "quarantine", {"error": "not allowed here"}); move_titles(p, "T01"); t = toast_text(p); assert "not allowed here" in t and not has_banner(p), t
+    p = page(b); reply(p, "ignore", {"error": "not allowed here"}); tick(p, "T01"); p.click("#bar button:text-is('Keep')"); t = toast_text(p); assert "not allowed here" in t and not has_banner(p), t
