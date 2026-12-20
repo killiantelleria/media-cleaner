@@ -44,5 +44,15 @@ GREEN = the same command after keys.js, exit 0, repeated 3 times (no flake); and
   RED: exit 1: t_mcux3_4_ac6 TimeoutError wait_for_selector #mc-hint
   GREEN: exit 0 (t_mcux3_4_ac6 ok, 1280 and 390); t_mcux3_4_junk (range and Ctrl+A on Junk) also ok
 
+## Fix round (review of fca5bc2)
+- R1 cards resolve to files through card.dataset.group (one stamp added in app/ui/grid.js posterCard, the line `const card=h('div',{className:'poster'}); card.dataset.group=name; ...`), not by title text.
+  RED: run_keys.py test_ui_keys art_window same_titles -> exit 1: t_mcux3_4_art_window AssertionError [] (Space does nothing while the card still shows the folder name); t_mcux3_4_same_titles AssertionError []
+  GREEN: run_keys.py test_ui_keys -> exit 0 (13 tests)
+- R2 anchor ends with every SEL.reset (page change, non-silent load, Clear, Move, Keep, Esc)
+  RED: t_mcux3_4_anchor_reset AssertionError ['T03', 'T04', 'T05', 'T06', 'T07', 'T08'] (a range from the old anchor)
+  GREEN: exit 0
+- O4 kSwallow cleared by setTimeout; O6 kOverlay includes the open phone menu; O7 closest(KC) check before kView; O9 e.code==='KeyA'.
+- Full `python tests/test_ui.py` -> exit 0 (ALL UI TESTS PASSED, 51 ok; the stale t_mcux3_1_ac4 was fixed on the batch); `python tests/test_app.py` -> exit 0.
+
 ## Cleanup owed
 - C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCUX3-4 (scratch: runner, screenshots)

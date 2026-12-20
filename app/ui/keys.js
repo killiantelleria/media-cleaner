@@ -1,11 +1,11 @@
 /* keys.js: shift-click range and the keyboard of the poster grid (MCUX3-4, spec 4.1): the anchor, a roving tab stop over the card ticks, Arrow / Space / Ctrl+A / Enter / Esc and the one-time hint. It reads SEL and the card DOM of grid.js and never writes picked. */
 const KC='#content .grid>.poster';
 let kAnchor=null, kRov=null, kIn=false, kTip=null, kTipT;   // kAnchor {name,on,tab}: the last plain tick; kRov: the title holding the tab stop; kIn: focus was in the grid (given back after a redraw)
-const kOverlay=()=>$('modal').classList.contains('show')||$('drawer').classList.contains('show')||[...$('popover').children].some(c=>c.getClientRects().length);
-function kView(){   // the cards on screen in order, each with its title, files and focus target (the tick, or the Review pill); the card has no data of its own, so it is matched by its title text
- const m=new Map(); viewGroups().forEach(e=>{const t=(artFor(e[1][0])||{}).title||e[0]; m.set(t,[...(m.get(t)||[]),e])});
- return [...document.querySelectorAll(KC)].map(card=>{const e=(m.get(card.querySelector('.ptitle').textContent)||[]).shift(); if(!e)return null;
-  const cb=card.querySelector('.pick input'); return {card,name:e[0],list:e[1],cb,ctl:cb||card.querySelector('.reviewpill')}}).filter(Boolean)}
+const kOverlay=()=>$('modal').classList.contains('show')||$('app').classList.contains('menu-open')||$('drawer').classList.contains('show')||[...$('popover').children].some(c=>c.getClientRects().length);
+function kView(){   // the cards on screen in order, each with its group, files and focus target (the tick, or the Review pill); a card is resolved through the group name grid.js stamps on it
+ const m=new Map(viewGroups());
+ return [...document.querySelectorAll(KC)].map(card=>{const list=m.get(card.dataset.group); if(!list)return null;
+  const cb=card.querySelector('.pick input'); return {card,name:card.dataset.group,list,cb,ctl:cb||card.querySelector('.reviewpill')}}).filter(Boolean)}
 const kAt=v=>kAnchor&&kAnchor.tab===tab?v.findIndex(x=>x.name===kAnchor.name):-1;
 function kSpan(v,a,b,on){for(let i=Math.min(a,b);i<=Math.max(a,b);i++){const x=v[i]; if(!x.cb)continue; on?SEL.add(x.list.filter(safeHere).map(f=>f.id)):SEL.remove(x.list.map(f=>f.id))}}   // Review cards (no tick) are skipped
 function kMark(v,j){kRov=v[j].name; kIn=true; v.forEach((y,i)=>y.ctl.tabIndex=i===j?0:-1)}
@@ -24,11 +24,12 @@ new MutationObserver(kRove).observe($('content'),{childList:true}); kRove();
 document.addEventListener('focusin',e=>{kIn=!!e.target.closest('#content'); if(kIn){const v=kView(), i=v.findIndex(x=>x.ctl===e.target); if(i>=0)kMark(v,i)}});
 $('content').addEventListener('focusout',e=>{if(!e.relatedTarget){const t=e.target; setTimeout(()=>{if(t.isConnected&&(!document.activeElement||document.activeElement===document.body))kIn=false})}});   // focus dropped on the page: not ours to give back
 $('content').addEventListener('change',e=>{const x=kView().find(y=>y.cb===e.target); if(x)kAnchor={name:x.name,on:SEL.stateOf(x.list)!=='none',tab}});   // a plain tick sets the anchor
+{const r=SEL.reset; SEL.reset=()=>{kAnchor=null; r()}}   // every reset of the selection (page change, full load, Clear, Move, Keep, Esc) ends the anchor too
 ['strip','bar'].forEach(id=>$(id).addEventListener('click',()=>{kAnchor=null}));   // Select all safe, Clear, Move and Keep end the anchor
 document.addEventListener('mousedown',e=>{if(e.shiftKey&&e.target.closest&&e.target.closest(KC+':not(.review)'))e.preventDefault()},true);   // a shift-click selects cards, not text
 let kSwallow=false;   // set when a shift-click lands on a tick: the browser still toggles the box and fires change, which must not reach grid.js
 document.addEventListener('click',e=>{if(!e.shiftKey||!e.target.closest)return; const c=e.target.closest(KC); if(!c||c.classList.contains('review'))return;
- const v=kView(), i=v.findIndex(x=>x.card===c); if(i<0)return; const box=e.target.matches('input[type=checkbox]'); if(!box)e.preventDefault(); e.stopPropagation(); kFocus(v,i); kRange(v,i); kSwallow=box},true);
+ const v=kView(), i=v.findIndex(x=>x.card===c); if(i<0)return; const box=e.target.matches('input[type=checkbox]'); if(!box)e.preventDefault(); e.stopPropagation(); kFocus(v,i); kRange(v,i); kSwallow=box; setTimeout(()=>{kSwallow=false})},true);
 document.addEventListener('change',e=>{if(kSwallow){kSwallow=false; e.stopPropagation(); repaint()}},true);   // paint the box from the selection again: the browser had flipped it
 document.addEventListener('keyup',e=>{if(e.key===' '&&e.target.closest&&e.target.closest(KC))e.preventDefault()},true);   // Space is handled on keydown; the browser must not toggle the tick a second time
 document.addEventListener('keydown',e=>{
@@ -37,11 +38,11 @@ document.addEventListener('keydown',e=>{
   if(!LIBS.includes(tab))return;
   if(kOverlay()){if(!$('modal').classList.contains('show')&&$('drawer').classList.contains('show'))setTimeout(()=>{if(!$('drawer').classList.contains('show'))kBack()}); return}
   if(picked.size){SEL.reset(); kAnchor=null; kHide(); repaint()} return}
- if(mod&&!e.altKey&&!e.shiftKey&&k.toLowerCase()==='a'){   // Ctrl/Cmd+A: all safe files in view, except in a field, behind an overlay or in the menu
+ if(mod&&!e.altKey&&!e.shiftKey&&e.code==='KeyA'){   // Ctrl/Cmd+A: all safe files in view, except in a field, behind an overlay or in the menu
   const a=document.activeElement;
   if(!LIBS.includes(tab)||kOverlay()||(a&&(a.isContentEditable||/^(TEXTAREA|SELECT)$/.test(a.tagName)||(a.tagName==='INPUT'&&!/^(checkbox|radio|button|submit)$/.test(a.type))||a.closest('#nav'))))return;
   e.preventDefault(); SEL.selectAllSafe(); kAnchor=null; repaint(); return}
- if(e.altKey||mod||!e.target.closest)return;
+ if(e.altKey||mod||!e.target.closest||!e.target.closest(KC))return;
  const v=kView(), i=v.findIndex(x=>x.ctl===e.target); if(i<0)return; const x=v[i];
  if(k.startsWith('Arrow')){e.preventDefault(); const j=kNext(v,i,k); if(j===i)return;
   if(e.shiftKey){const fresh=kAt(v)<0; if(fresh)kAnchor={name:x.name,on:true,tab}; kSpan(v,fresh?i:i+Math.sign(j-i),j,kAnchor.on); repaint()}   // Shift+Arrow: move, then apply the anchor state to what it passed and reached
