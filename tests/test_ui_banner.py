@@ -33,12 +33,16 @@ def server_restores(p, restored=None, errors=None, done=None):   # what the real
         r.fulfill(status=200, content_type="application/json", body=json.dumps({"done": len(ok) if done is None else done, "errors": errs}))
     p.route("**/api/restore", h)
 def ign_item(x): return {"lib": "tv", "path": x, "group": "g", "name": "n", "cat": "junk", "when": "2026-12-20"}
-def server_ignores(p, ign, skip=()):   # the real ignore: paths not yet ignored are ignored (ign grows), done counts them, the rest is "N not found"; /api/all lists ign
-    p.route("**/api/all", lambda r, _=None: (lambda resp: r.fulfill(response=resp, json={**resp.json(), "ignored": [ign_item(x) for x in ign]}))(r.fetch()))
+def server_ignores(p, ign, skip=(), hide=True):   # the real ignore: paths not yet ignored are ignored (ign grows), done counts them, the rest is "N not found"; /api/all lists ign
+    p.route("**/api/all", lambda r, _=None: (lambda resp: (lambda d: r.fulfill(response=resp, json={**d, "tv": [f for f in d["tv"] if not hide or f["path"] not in ign], "ignored": [ign_item(x) for x in ign]}))(resp.json()))(r.fetch()))   # an ignored file is not listed any more
     def h(r):
         body = r.request.post_data_json; ps = body["paths"]; new = [x for x in ps if x not in ign and x not in skip]; ign.extend(new); S["calls"].append(("/api/ignore", body))
         r.fulfill(status=200, content_type="application/json", body=json.dumps({"done": len(new), "errors": [] if len(new) == len(ps) else ["%d not found" % (len(ps) - len(new))]}))
     p.route("**/api/ignore", h)
+    def u(r):
+        body = r.request.post_data_json; gone = [x for x in body["paths"] if x in ign]; ign[:] = [x for x in ign if x not in gone]; S["calls"].append(("/api/unignore", body))
+        r.fulfill(status=200, content_type="application/json", body=json.dumps({"done": len(gone), "errors": []}))
+    p.route("**/api/unignore", u)
     p.evaluate("load(true)"); p.wait_for_function("n=>ignoredList.length===n", arg=len(ign))   # the page's own list is fresh when the test starts
 def page(b, width=1280, tv=None, **kw):
     p = open_page(b, width, tv=LIB if tv is None else tv, **kw); server_restores(p); server_moves(p); return p
@@ -235,10 +239,10 @@ def t_mcux3_7_close_button_own_css(b):   # the close button's 44 px box comes fr
     assert ".banner .ibtn" in css and "width:44px" in css.split(".banner .ibtn")[1].split("}")[0]
 
 def t_mcux3_7_f1_keep_already_ignored(b):   # one requested path was ignored earlier: this Keep's Undo never unignores it; nothing derivable = toast, no banner
-    t01 = paths_of(LIB, "T01"); ign = [t01[0]]; p = page(b); server_ignores(p, ign); seen = reply(p, "unignore", {"done": 2, "errors": []})
+    t01 = paths_of(LIB, "T01"); ign = [t01[0]]; p = page(b); server_ignores(p, ign, hide=False); seen = reply(p, "unignore", {"done": 2, "errors": []})
     tick(p, "T01"); p.click("#bar button:text-is('Keep')"); wait_banner(p, "Kept 2 of 3 files"); p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 2 files")
     assert seen == [{"lib": "tv", "paths": t01[1:]}], seen
-    p = page(b); server_ignores(p, [], skip=set(t01)); reply(p, "ignore", {"done": 1, "errors": ["2 not found"]}); tick(p, "T01"); p.click("#bar button:text-is('Keep')")
+    p = page(b); server_ignores(p, [], skip=set(t01), hide=False); reply(p, "ignore", {"done": 1, "errors": ["2 not found"]}); tick(p, "T01"); p.click("#bar button:text-is('Keep')")
     t = toast_text(p); assert "1" in t and "2 not found" in t and not has_banner(p), t   # the server's list shows none of them newly ignored
     p = page(b); reply(p, "ignore", {"done": 3, "errors": []}); tick(p, "T01"); p.click("#bar button:text-is('Keep')"); wait_banner(p, "Kept 3 files")   # done == requested: the full list, no refresh needed
     seen = reply(p, "unignore", {"done": 3, "errors": []}); p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 3 files"); assert seen[0]["paths"] == t01
@@ -269,3 +273,40 @@ def t_mcux3_7_f4_newer_banner_wins(b):   # the unknown-branch refresh finishes a
 def t_mcux3_7_f6_error_field(b):   # a reply with only "error" still shows that text
     p = page(b); reply(p, "quarantine", {"error": "not allowed here"}); move_titles(p, "T01"); t = toast_text(p); assert "not allowed here" in t and not has_banner(p), t
     p = page(b); reply(p, "ignore", {"error": "not allowed here"}); tick(p, "T01"); p.click("#bar button:text-is('Keep')"); t = toast_text(p); assert "not allowed here" in t and not has_banner(p), t
+
+def tv_count(p): return int(p.inner_text("#nav .nav:has-text('TV shows') small"))
+def t_mcux3_7_g1_keep_undo_refreshes(b):   # Keep then Undo: the titles are back in the grid and the counts (1.1.1 reloaded the lists after unignore)
+    p = page(b); ign = []; server_ignores(p, ign); n = tv_count(p); tick(p, "T01"); p.click("#bar button:text-is('Keep')"); wait_banner(p, "Kept 3 files")
+    p.wait_for_function("document.querySelectorAll('.poster').length===8"); assert tv_count(p) == n - 3 and len(ign) == 3
+    p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 3 files"); p.wait_for_function("document.querySelectorAll('.poster').length===9")
+    assert tv_count(p) == n and p.locator(".poster:has(.ptitle:text-is('T01'))").count() == 1 and ign == [], (tv_count(p), n)
+
+def t_mcux3_7_g2_repeated_undo_failure(b):   # two identical failing Undos leave the button usable: a third one that works succeeds
+    p = moved_page(b); seen = reply(p, "restore", {"done": 0, "errors": ["media/tv/T01/S01/a.txt: Junk file is gone"]})
+    for i in (1, 2):
+        p.click("#banner button:text-is('Undo')"); wait_banner(p, "Junk file is gone"); p.wait_for_function("document.querySelector('#banner button.primary:not([disabled])')")
+        assert len(seen) == i and p.get_attribute("#banner button.primary", "aria-busy") is None, (i, len(seen))
+    p.unroute("**/api/restore"); server_restores(p); p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 21 files"); assert btns(p) == ["Close this message"]
+
+def t_mcux3_7_g3_undo_after_replace_still_refreshes(b):   # the banner was replaced while Undo ran: the lists are still refreshed (restored files are back, Junk copies gone), and no old banner appears
+    p = moved_page(b); assert p.evaluate("files.some(f=>f.junked)")
+    p.evaluate("""()=>{const f0=window.fetch; window.fetch=(u,i)=>/api\\/restore/.test(u)&&!window.__done?new Promise(res=>{window.__go=()=>res(f0(u,i))}):f0(u,i)}""")
+    p.click("#banner button:text-is('Undo')"); p.evaluate("fetch('api/join',{method:'POST',headers:{'X-Cleaner':'1'},body:'{}'})"); p.wait_for_function("!document.querySelector('#banner .banner')")
+    p.evaluate("window.__done=true; window.__go()"); p.wait_for_function("!files.some(f=>f.junked)&&document.querySelectorAll('.poster').length===9")
+    assert not has_banner(p), banner_text(p)
+
+def t_mcux3_7_g4_older_reply_cannot_overwrite(b):   # two overlapping moves, the older reply arrives last: the newer banner stays, the newer busy line is not cleared
+    p = page(b); a, bb = paths_of(LIB, "T01"), paths_of(LIB, "T02")
+    p.evaluate("""()=>{const f0=window.fetch; window.__n=0; window.fetch=(u,i)=>/api\\/quarantine/.test(u)&&window.__n++===0?new Promise(res=>{window.__go=()=>res(f0(u,i))}):f0(u,i)}""")
+    p.evaluate("(a)=>{window.__a=send('quarantine',{lib:'tv',paths:a},'moved to Junk')}", a); p.wait_for_function("window.__go!==undefined"); wait_banner(p, "Moving 3 files")
+    p.evaluate("(b)=>send('quarantine',{lib:'tv',paths:b},'moved to Junk')", bb); wait_banner(p, "Moved 3 files"); newer = banner_text(p)
+    p.evaluate("window.__go()"); p.evaluate("window.__a"); p.wait_for_timeout(500)
+    assert banner_text(p) == newer and btns(p)[0] == "Undo" and "Moving" not in banner_text(p), banner_text(p)
+    p.click("#banner button:text-is('Undo')"); body = wait_post("/api/restore"); assert sorted(body[-1]["paths"]) == bb, body   # the Undo is the newer move's
+
+def t_mcux3_7_g5_no_unhandled_refresh_rejection(b):   # the fire-and-forget refreshes after Keep and Undo do not raise an unhandled rejection when /api/all fails
+    n = len(uifake.CLIENT_ERRORS); p = page(b); reply(p, "ignore", {"done": 3, "errors": []}); tick(p, "T01"); p.route("**/api/all", lambda r, _=None: r.abort())
+    p.click("#bar button:text-is('Keep')"); wait_banner(p, "Kept 3 files"); p.wait_for_timeout(500)
+    reply(p, "unignore", {"done": 3, "errors": []}); p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 3 files"); p.wait_for_timeout(500)
+    assert len(uifake.CLIENT_ERRORS) == n, uifake.CLIENT_ERRORS[n:]
+    uifake.CONSOLE_ERRORS[:] = [e for e in uifake.CONSOLE_ERRORS if "ERR_FAILED" not in e]
