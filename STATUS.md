@@ -56,6 +56,12 @@ Conductor: merge lane/MCUX3-8 into batch/MC-UX-3, run the full suite on the merg
   RED: python tests/test_app.py -> exit 1: KeyError: 'junkedTs'; run.py test_ui_junk -> t_mcux3_8_never_more_than_allowed / time_zones / future_stamp / search_keeps_the_title_age AssertionError (e.g. ['2 d','2 d'] for 1 d 23 h; Kiritimati ['1 d','2 d','11 d'])
   GREEN: python tests/test_app.py -> ALL TESTS PASSED; run.py test_ui_junk -> 10 ok
 
+## Fix round 3 (round-2 review of 03e5645)
+- R1 the badge stays fresh: junk.js jRefresh() recomputes badges (days, text, tooltip, label, soon class) and the band in place on visibilitychange (visible again) and every 60 s while on Junk; one timer (jTimer), cleared when leaving Junk. O2 junk_stamp returns 1 for a numeric stamp of 0 or less ("0 d", due now). O4 tooltip "Less than a day left..." for 0 < remaining < 1 day, "Due now..." only when overdue.
+  RED: python tests/test_app.py -> exit 1: AssertionError (junk_stamp(0) == 1); run.py test_ui_junk -> t_mcux3_8_stays_fresh_timer AssertionError (band still "1 title"), stays_fresh_visible TimeoutError, timer_lifecycle ReferenceError jTimer, never_more_than_allowed AssertionError (tooltip)
+  GREEN: python tests/test_app.py -> ALL TESTS PASSED; run.py test_ui_junk -> 13 ok
+- The merge of batch/MC-UX-3 was a fast-forward to d07094c; the batch deleted STATUS.md, restored from 03e5645.
+
 ## Note on the full run
 Plain `python tests/test_ui.py` failed under heavy host load (other lanes running): Chromium got ERR_CONNECTION_REFUSED from the fake server (stdlib listen backlog 5), a different set of unrelated tests each time; every one passed alone. With the backlog raised to 256 (scratch/full.py, not committed) the whole suite passed.
 

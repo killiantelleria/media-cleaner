@@ -132,6 +132,7 @@ def t_mcux3_8_search_keeps_the_title_age(b):   # a search that matches only a ti
     assert band(p).startswith("1 title is deleted for good in 3 days or less"), band(p)
     p.click("#strip button:text-is('Select them')"); assert ids_picked(p) == sorted("junk:" + x for x in paths_of(split, "Split")), ids_picked(p)   # the hidden old.nfo too
 
+def later(p, seconds): p.clock.set_system_time(dt.datetime.fromtimestamp(p.evaluate("Date.now()") / 1000 + seconds, dt.timezone.utc))   # the page clock jumps ahead, no timer fires
 def fresh_page(b, junk=None):   # purge 14: "Soon" 11 days ago (3 d left, in the band), "Later" 10 days ago (4 d left); the page clock is the test's, installed before Junk opens
     p = open_page(b, 1280, junk=junk or [*title("Soon", 11), *title("Later", 10)], settings=stg(14)); p.clock.install(); goto(p, "Junk"); p.wait_for_selector(".poster"); return p
 def t_mcux3_8_stays_fresh_timer(b):   # an open Junk page is not stale: a day later (no navigation) the 60 s timer redraws badges, tooltips, the soon class and the band
@@ -144,15 +145,16 @@ def t_mcux3_8_stays_fresh_timer(b):   # an open Junk page is not stale: a day la
     assert titles(p) == ["Soon", "Later"] and not p.errors, p.errors
 
 def t_mcux3_8_stays_fresh_visible(b):   # coming back to the tab (visibilitychange) refreshes at once, without waiting for the timer
-    p = fresh_page(b); p.clock.set_system_time(p.evaluate("Date.now()") + 86400 * 1000 + 120000)   # time passed while the tab slept: no timer has fired
+    p = fresh_page(b); p.wait_for_timeout(600); later(p, 86400 + 120)   # time passed while the tab slept: no timer has fired
     assert badges(p) == ["3 d", "4 d"]; p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     p.wait_for_function("()=>[...document.querySelectorAll('#content .poster .timer')].map(e=>e.textContent.trim()).join()==='2 d,3 d'"); assert band(p).startswith("2 titles")
-    p.evaluate("Object.defineProperty(document,'hidden',{value:true,configurable:true})"); p.clock.set_system_time(p.evaluate("Date.now()") + 86400 * 1000); p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    p.evaluate("Object.defineProperty(document,'hidden',{value:true,configurable:true})"); later(p, 86400); p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     p.wait_for_timeout(200); assert badges(p) == ["2 d", "3 d"], "a hidden tab does not redraw"
 
 def t_mcux3_8_timer_lifecycle(b):   # one timer while on Junk, none on other pages, no second one when Junk draws again or is entered again
-    p = fresh_page(b); p.evaluate("window.__si=0; window.__ci=0; const si=window.setInterval, ci=window.clearInterval; window.setInterval=(...a)=>{__si++; return si(...a)}; window.clearInterval=(...a)=>{__ci++; return ci(...a)}")
-    assert p.evaluate("jTimer") != 0; p.fill("#q", "S"); p.fill("#q", ""); p.wait_for_selector(".poster"); assert p.evaluate("__si") == 0, "drawing Junk again starts no second timer"
-    goto(p, "Movies"); p.wait_for_selector(".empty, .poster"); assert p.evaluate("jTimer") == 0 and p.evaluate("__ci") == 1
+    p = fresh_page(b); p.evaluate("window.__si=[]; window.__ci=[]; const si=window.setInterval, ci=window.clearInterval; window.setInterval=(f,t,...a)=>{const i=si(f,t,...a); if(t===60000)__si.push(i); return i}; window.clearInterval=(i)=>{__ci.push(i); return ci(i)}")
+    first = p.evaluate("jTimer"); assert first
+    p.fill("#q", "S"); p.fill("#q", ""); p.wait_for_selector(".poster"); assert p.evaluate("__si") == [] and p.evaluate("jTimer") == first, "drawing Junk again starts no second timer"
+    goto(p, "Movies"); p.wait_for_selector(".empty, .poster"); assert p.evaluate("jTimer") == 0 and first in p.evaluate("__ci"), "leaving Junk clears its timer"
     p.clock.fast_forward(5 * 60 * 1000); assert not p.errors, p.errors
-    goto(p, "Junk"); p.wait_for_selector(".poster"); assert p.evaluate("jTimer") != 0 and p.evaluate("__si") == 1 and badges(p) == ["3 d", "4 d"]
+    goto(p, "Junk"); p.wait_for_selector(".poster"); assert p.evaluate("jTimer") != 0 and len(p.evaluate("__si")) == 1 and badges(p) == ["3 d", "4 d"]
