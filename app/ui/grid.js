@@ -3,8 +3,9 @@ const GI={shield:'<path d="M20 13c0 5-3.5 7.5-7.7 9a1 1 0 0 1-.6 0C7.5 20.5 4 18
  warn:'<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/>', check:'<path d="M20 6 9 17l-5-5"/>'};
 const gsvg=k=>'<svg viewBox="0 0 24 24" aria-hidden="true">'+GI[k]+'</svg>';
 const nf=(n,w)=>n+' '+w+(n===1?'':'s');
+let lastOpts;   // redrawNow (poster art arriving) repeats the last renderGrid call with the same opts
 function renderGrid(groups,opts){
- $('content').replaceChildren();
+ lastOpts=opts; $('content').replaceChildren();
  if(!groups.length){$('content').innerHTML='<div class="empty"><b>'+(q?'No matches':tab==='junk'?'Junk is empty':'This library is clean')+'</b>'+(q?'Try another name.':tab==='junk'?'Nothing is waiting to be deleted.':'A new scan will show anything that turns up.')+'</div>';return}
  const grid=h('div',{className:'grid'});
  groups.forEach(([name,list])=>grid.append(posterCard(name,list,opts)));
@@ -15,10 +16,10 @@ const seasonNo=f=>{const m=f.name.includes('/')&&/^(?:season\s*(\d+)|s(\d{1,2}))
 function cardMeta(list){   // "3 seasons · 2.8 GB" on TV, "3 files · 2.8 GB" on Movies
  const n=libOf(list[0])==='tv'?new Set(list.map(seasonNo).filter(s=>s!==null)).size:0;
  return (n?nf(n,'season'):nf(list.length,'file'))+' · '+sz(total(list))}
-// opts: badge (text or fn(name,list), e.g. "2 d" on Junk), meta (text or fn), allSafe (Junk: every file counts as safe)
+// opts: badge (text or fn(name,list), e.g. "2 d" on Junk), meta (text or fn). On Junk every file counts as safe through tab (safeHere); there is no allSafe option
 function posterCard(name,list,opts={}){
  const card=h('div',{className:'poster'}); card.style.setProperty('--h',hue(name));
- const a=artFor(list[0]), title=(a&&a.title)||name, risky=opts.allSafe?0:list.filter(f=>!safeHere(f)).length, review=SEL.stateOf(list)==='review';
+ const a=artFor(list[0]), title=(a&&a.title)||name, risky=list.filter(f=>!safeHere(f)).length, review=SEL.stateOf(list)==='review';
  const val=v=>typeof v==='function'?v(name,list):v, meta=val(opts.meta)||cardMeta(list), badge=val(opts.badge);
  const tile=h('span',{className:'tile'}); if(a&&a.poster)tile.append(h('img',{src:a.poster,alt:'',loading:'lazy'})); else tile.append(h('span',{className:'art',textContent:title,ariaHidden:'true'}));
  const chip=h('span',{className:'chip'}), mrow=h('span',{className:'pmeta'},...(risky?[]:[h('i',{className:'pdot'})]),meta,chip);
@@ -27,7 +28,7 @@ function posterCard(name,list,opts={}){
  card.append(tile,h('button',{className:'open',ariaLabel:'Open '+title+': '+meta,onclick:()=>openDrawer(name)}),shade,mark);
  let cb=null;
  if(review){card.classList.add('review'); const rp=h('button',{className:'reviewpill',ariaLabel:'Review '+title,onclick:()=>openDrawer(name)},h('span',{textContent:'Review'})); card.append(rp)}
- else{cb=h('input',{type:'checkbox',ariaLabel:(tab==='junk'||opts.allSafe?'Select every file of ':'Select the safe files of ')+title}); cb.onclick=e=>e.stopPropagation(); cb.onchange=()=>{SEL.toggleTitle(list); repaint()};
+ else{cb=h('input',{type:'checkbox',ariaLabel:(tab==='junk'?'Select every file of ':'Select the safe files of ')+title}); cb.onclick=e=>e.stopPropagation(); cb.onchange=()=>{SEL.toggleTitle(list); repaint()};
   card.append(h('span',{className:'pick',onclick:e=>{if(e.target!==cb)cb.click()}},cb))}
  card._paint=()=>{const st=SEL.stateOf(list), n=list.filter(f=>picked.has(f.id)).length;   // the state is derived from picked each time, never stored
   card.classList.toggle('sel',n>0); if(cb){cb.checked=st==='ticked'; cb.indeterminate=st==='mixed'}
@@ -35,16 +36,18 @@ function posterCard(name,list,opts={}){
  card._paint(); return card}
 // a tick changes a few cards, the strip and the bar: repaint them in place (no rebuild, focus stays where it is)
 function repaint(){document.querySelectorAll('#content .poster').forEach(c=>c._paint&&c._paint()); renderStrip(); renderBar(); renderDrawer()}
+let su=null;   // the strip's nodes are kept and updated in place (keyboard focus on Select all safe survives)
 function renderStrip(){   // "Safe junk in S of T titles: F files, size" and the Select all safe button; hidden when there is no safe file
- const el=$('strip'); el.replaceChildren(); if(tab==='junk')return;
- const g=viewGroups(), ok=g.filter(([,l])=>SEL.stateOf(l)!=='review'), f=ok.flatMap(([,l])=>l.filter(safeHere)); if(!f.length)return;
- const btn=h('button',{className:'btn primary',onclick:()=>{SEL.selectAllSafe(); repaint()}}); btn.innerHTML=gsvg('check'); btn.append('Select all safe ('+ok.length+')');
- const ic=h('span',{className:'bi'}); ic.innerHTML=gsvg('shield');
- el.append(h('div',{className:'strip'},ic,h('div',{className:'bt'},h('b',{textContent:'Safe junk in '+ok.length+' of '+g.length+' titles: '+nf(f.length,'file')+', '+sz(total(f))}),h('span',{textContent:'A tick selects the safe files only. Nothing is ticked for you.'})),btn))}
+ const el=$('strip'); if(tab==='junk'){el.replaceChildren(); su=null; return}
+ const g=viewGroups(), ok=g.filter(([,l])=>SEL.stateOf(l)!=='review'), f=ok.flatMap(([,l])=>l.filter(safeHere)); if(!f.length){el.replaceChildren(); su=null; return}
+ if(!su||!el.contains(su.root)){
+  const btn=h('button',{className:'btn primary',onclick:()=>{SEL.selectAllSafe(); repaint()}}), ic=h('span',{className:'bi'}), b=h('b'), lab=document.createTextNode(''); ic.innerHTML=gsvg('shield'); btn.innerHTML=gsvg('check'); btn.append(lab);
+  su={b,lab,root:h('div',{className:'strip'},ic,h('div',{className:'bt'},b,h('span',{textContent:'A tick selects the safe files only. Nothing is ticked for you.'})),btn)}; el.replaceChildren(su.root)}
+ su.b.textContent='Safe junk in '+ok.length+' of '+g.length+' titles: '+nf(f.length,'file')+', '+sz(total(f)); su.lab.nodeValue='Select all safe ('+ok.length+')'}
 const arts=new Map(), queue=[]; let busy=0;
 const libOf=f=>f.lib||tab;
 function artFor(f){const key=libOf(f)+'|'+f.group; if(arts.has(key))return arts.get(key); arts.set(key,null); queue.push([key,f,libOf(f)]); pump(); return null}
 function pump(){while(busy<3&&queue.length){const [key,f,lib]=queue.shift(); busy++;
  fetch('api/art?'+new URLSearchParams({lib,title:f.group,year:f.year||'',folder:f.folder||''})).then(r=>r.json()).then(a=>{arts.set(key,a)}).catch(()=>{}).finally(()=>{busy--; redraw(); pump()})}}
 let pending; function redraw(){clearTimeout(pending); pending=setTimeout(()=>{if(!$('modal').classList.contains('show'))redrawNow()},150)}
-function redrawNow(){if(LIBS.includes(tab))renderGrid(viewGroups())}
+function redrawNow(){if(LIBS.includes(tab))renderGrid(viewGroups(),lastOpts)}

@@ -7,6 +7,8 @@ Seerr-style poster card shared by Movies and TV, nothing pre-ticked, "Select all
 ## Done
 - RED tests (8eea5ae), card + strip + bar (78e0fef); full UI suite green; screenshots light/dark 1280/390 viewed.
 
+- Fix round (review CHANGES NEEDED): Delete all junk (N files)... label + tooltip + divider, in-place strip/bar (focus kept), redrawNow keeps opts, allSafe removed from the contract.
+
 ## In progress
 - nothing
 
@@ -25,6 +27,9 @@ Conductor merge-dispatch: design-director S7/S8 against v2/png; retire the R0 mo
 - AC-1..AC-8 + bar-follows-menu
   RED: UI_TEST_PORT=8796 python tests/test_ui.py -> exit 1: FAIL t_mcux3_3_ac1..ac8, t_mcux3_3_bar_follows_menu, t_ac8, t_mcux3_1_ac5 (e.g. ac1: nothing ticked expected, 6 files picked)
   GREEN: UI_TEST_PORT=8796 python tests/test_ui.py -> exit 0: ALL UI TESTS PASSED
+
+- Fix round RED: t_mcux3_3_ac6, t_mcux3_3_junk_delete_all, t_mcux3_3_focus_and_opts FAIL (label 'Delete for good...', strip button lost focus)
+  GREEN: python tests/test_ui.py -> ALL UI TESTS PASSED; python tests/test_app.py -> ALL TESTS PASSED
 
 ## Cleanup owed
 - C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCUX3-3 (screenshots, shoot.py)

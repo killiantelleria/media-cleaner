@@ -32,11 +32,11 @@
 .bar{z-index:4;position:fixed;left:var(--menu-w,248px);right:0;bottom:0;background:var(--surface);border-top:1px solid var(--line);padding:12px 32px calc(12px + env(safe-area-inset-bottom));display:flex;gap:10px;align-items:center}
 .bar p{flex:1;color:var(--muted)}.bar p b{font-size:16px;color:var(--ink)}
 .bar.sel{box-shadow:0 -8px 24px rgb(var(--rgb-ink)/.08)}
-.bar.sel .row1{display:contents}.bar.sel .row2{display:flex;gap:8px}.bar.sel .sep{width:1px;height:28px;background:var(--line)}
+.bar.sel .row1{display:contents}.bar.sel .row2 .sep{margin:0 4px}.bar.sel .row2{display:flex;gap:8px}.bar.sel .sep{width:1px;height:28px;background:var(--line)}
 .bar.sel .sum{flex:1;min-width:0;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}.bar.sel .sum b{font-size:16px;color:var(--ink)}.bar.sel .sum>span{color:var(--muted)}
 .linkbtn{color:var(--accent);font-weight:600;min-height:44px;padding:0 10px;display:inline-flex;align-items:center;border-radius:var(--r2)}.linkbtn:hover:not(:disabled){background:var(--accent-soft)}.linkbtn.done{color:var(--muted)}
 .ibtn{width:44px;height:44px;display:grid;place-items:center;border-radius:var(--r2);color:var(--muted);flex:none}.ibtn:hover{background:var(--sunken);color:var(--ink)}
 @media(max-width:760px){.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.bar{left:0;flex-wrap:wrap;gap:8px;padding:10px 14px calc(10px + env(safe-area-inset-bottom))}.bar p{flex:1 1 100%}.bar .btn{flex:1 1 calc(50% - 4px);min-height:44px}.bar .primary{flex:1 1 100%;order:3;min-height:48px;font-size:16px}
  .strip{flex-wrap:wrap}.strip .bt span{display:none}.strip .btn{width:100%}
  .bar.sel{flex-direction:column;align-items:stretch}.bar.sel .row1{display:flex;align-items:center;gap:6px}.bar.sel .sep{display:none}.bar.sel .sum{display:block}.bar.sel .sum b{display:block}.bar.sel .sum>span{font-size:12px}
- .bar.sel .row2 .btn{flex:1}.bar.sel .row2 .btn.primary{flex:2;order:0;min-height:44px;font-size:14px}}
+ .bar.sel .row2{flex-wrap:wrap}.bar.sel.jk .row2 .danger{order:2;flex:1 1 100%}.bar.sel .row2 .btn{flex:1}.bar.sel .row2 .btn.primary{flex:2;order:0;min-height:44px;font-size:14px}}
