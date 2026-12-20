@@ -157,3 +157,32 @@ def t_mcux3_4_junk(b):   # on Junk a range and Ctrl+A select every file of each 
     p = open_page(b, 1280, junk=junk); goto(p, "Junk"); p.wait_for_selector(".poster"); settle(p)
     ctl(p, 0).click(); shift_click(p, 2); assert len(picked(p)) == 6 and ticked(p) == ["J1", "J2", "J3"], (ticked(p), picked(p))
     p.keyboard.press("Control+a"); assert len(picked(p)) == 8
+
+def ids(n, *nums): return safe_paths(safe_titles(n), titles(*nums))
+def t_mcux3_4_art_window(b):   # poster art has arrived for a title but the grid is not rebuilt yet (150 ms debounce): the card still shows the folder name and every key and shift-click must work
+    p = page(b, 1280, safe_titles(6))
+    p.evaluate("arts.set('tv|T02',{poster:null,title:'Moon Art'})")   # no redrawNow: the card still says T02
+    assert cards(p).nth(1).locator(".ptitle").inner_text() == "T02"
+    ctl(p, 1).focus(); p.keyboard.press("Space"); assert picked(p) == ids(6, 2), picked(p)
+    shift_click(p, 4); assert picked(p) == ids(6, 2, 3, 4, 5), picked(p)   # a range, not a plain tick
+    ctl(p, 1).focus(); p.keyboard.press("ArrowRight"); assert on_card(p, "T03"), focused(p)
+    ctl(p, 1).focus(); p.keyboard.press("Enter"); p.wait_for_selector("#drawer.show"); assert "Moon Art" in p.inner_text("#drawer .hero h2")
+    assert not p.errors, p.errors
+
+def t_mcux3_4_same_titles(b):   # two different titles that show the same text (art titles): each card keeps its own files
+    p = page(b, 1280, safe_titles(6))
+    p.evaluate("arts.set('tv|T03',{poster:null,title:'Same Name'}); arts.set('tv|T04',{poster:null,title:'Same Name'})")   # before the redraw
+    ctl(p, 3).focus(); p.keyboard.press("Space"); assert picked(p) == ids(6, 4), picked(p)
+    shift_click(p, 5); assert picked(p) == ids(6, 4, 5, 6), picked(p)
+    p.evaluate("redrawNow()"); assert [c.inner_text() for c in cards(p).locator(".ptitle").all()][2:4] == ["Same Name", "Same Name"]   # after the redraw
+    shift_click(p, 2); assert picked(p) == ids(6, 3, 4, 5, 6), picked(p)
+    ctl(p, 2).focus(); p.keyboard.press("ArrowRight"); p.keyboard.press("Space"); assert picked(p) == ids(6, 3, 5, 6), picked(p)   # T04 unticked, T03 untouched
+    assert not p.errors, p.errors
+
+def t_mcux3_4_anchor_reset(b):   # the anchor ends with the selection: a page change and a full reload of the data
+    p = page(b, 1280, safe_titles(8)); ctl(p, 2).click(); assert ticked(p) == titles(3)
+    goto(p, "Movies"); goto(p, "TV shows"); p.wait_for_selector(".poster"); settle(p)
+    assert ticked(p) == []; shift_click(p, 7); assert ticked(p) == titles(8), ticked(p)   # a plain tick, not a range from T03
+    ctl(p, 2).click(); clear(p); ctl(p, 2).click(); p.evaluate("load()"); settle(p); assert ticked(p) == []   # a full (not silent) load empties the selection
+    shift_click(p, 7); assert ticked(p) == titles(8), ticked(p)
+    assert not p.errors, p.errors
