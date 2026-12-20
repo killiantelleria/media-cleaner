@@ -106,6 +106,8 @@ python tests/test_app.py
 
 The version number is in `app/VERSION`. The deploy step writes `app/BUILD` (not committed), so Settings > About shows what is running. Releases are tagged `vX.Y.Z`. See [CHANGELOG.md](CHANGELOG.md).
 
+The page code lives in `app/ui/`; scripts and styles load in the order given in `app/ui.html`.
+
 ## Licence
 
 [MIT](LICENSE)
