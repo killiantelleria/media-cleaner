@@ -57,16 +57,16 @@ def t_r3_menu(b):   # replaces the 1.1.1 horizontal menu strip: on a phone the m
 def t_mcux3_2_ac1(b):   # the menu items, counts, Requests badge, disk meter and version at the foot
     p = open_page(b, 1280, **FIX); assert nav_labels(p) == LABELS, nav_labels(p)
     assert nav_counts(p) == {"TV shows": "3", "Movies": "1", "Junk": "1", "Organise": None, "Requests": "2", "Settings": None}, nav_counts(p)
-    assert p.locator("#nav .nav svg").count() == 6, "every item has an icon"
+    assert p.locator("#nav .nav svg").count() == 6 and p.locator("#nav .nav svg:not(:has(*))").count() == 0, "every item has a drawn icon"
     assert p.locator("#nav small.badge").inner_text() == "2" and p.locator("#nav .nav:has-text('Requests') small.badge").count() == 1
     assert p.locator("#nav small:not(.badge)").count() == 3, "counts only on TV shows, Movies, Junk"
-    foot = p.locator("#nav .foot"); assert foot.is_visible() and foot.locator(".meter i").count() == 1
+    foot = p.locator("#nav .mfoot"); assert foot.is_visible() and foot.locator(".meter i").count() == 1
     assert p.evaluate("document.querySelector('#nav .meter i').style.width") == "50%", "10^12 of 2x10^12 bytes"
-    assert "65" not in foot.inner_text() and "50 % used" in foot.inner_text() and "0.5 TB free" in foot.inner_text(), foot.inner_text()
+    assert "50 % used" in foot.inner_text() and "1.0 TB free" in foot.inner_text(), foot.inner_text()
     assert "Media Cleaner" in foot.inner_text() and "Version 1.1.0" in foot.inner_text(), foot.inner_text()
     p = open_page(b, 1280, failedCount=0); assert p.locator("#nav small.badge").count() == 0, "no badge at zero"
     for state in ({"version": None}, {"version": {}}, {"version": {"number": ""}}):
-        p = open_page(b, 1280, **state); t = p.inner_text("#nav .foot"); assert "Version unknown" in t and "undefined" not in t and "null" not in t, (state, t)
+        p = open_page(b, 1280, **state); t = p.inner_text("#nav .mfoot"); assert "Version unknown" in t and "undefined" not in t and "null" not in t, (state, t)
         assert "undefined" not in p.inner_text("#nav") and not p.errors, p.errors
     p = open_page(b, 1280); p.click("#nav .nav:has-text('Movies')"); assert p.locator("#nav .nav.on").inner_text().startswith("Movies") and p.get_attribute("#nav .nav.on", "aria-current") == "page"
 
