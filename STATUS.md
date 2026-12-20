@@ -28,6 +28,13 @@ Conductor: review the diff (edited lines are listed in tests/test_app.py MOVE_ED
 2. `python tests/test_app.py`; `UI_TEST_PORT=8793 C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCB-1/pw/Scripts/python.exe tests/test_ui.py` (port 8793 only)
 3. Traps: tree is LF; commit explicit paths only; never push.
 
+## Fix round (independent review)
+- Assert-count gate counts only the moved 1.1.1 test files (test_ui_menu/library/requests/settings/organise.py), not uifake.py or new t_mcux3_* files.
+  1.1.1 figure re-verified from `git show a6d8dfe:tests/test_ui.py` with the same tokenize count: 102. Moved files: 21 + 18 + 34 + 29 + 0 = 102 (no assert lost).
+- app.py /ui route: re.fullmatch, path built once. uifake.py: same fullmatch.
+- test_app.py: VERSION no longer hard-coded: equals app/VERSION and matches x.y.z.
+- Outputs: test_app.py exit 0 "ALL TESTS PASSED"; test_ui.py exit 0 "asserts in the moved 1.1.1 tests: 102 (1.1.1: 102)", 20 ok, "ALL UI TESTS PASSED".
+
 ## TDD evidence
 - Test restructure (AC-2): RED not applicable: tests are moved, not new; the split suite passes against the unchanged 1.1.1 page
   GREEN: UI_TEST_PORT=8793 python tests/test_ui.py -> exit 0 (asserts: 102 (1.1.1: 102), 18 of 18 ok, ALL UI TESTS PASSED)

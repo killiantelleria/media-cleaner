@@ -428,7 +428,7 @@ assert json.loads(get("api/all")[1])["version"] == {"number": "1.1.0", "build": 
 app.VERSION_FILE = os.path.join(os.path.dirname(app.__file__), "VERSION")
 real_version = open(app.VERSION_FILE).read().strip()
 assert real_version and json.loads(get("api/all")[1])["version"]["number"] == real_version
-assert real_version == "1.1.2", real_version   # MC-UX-3 R0: the internal page split ships alone as 1.1.2
+assert re.fullmatch(r"\d+\.\d+\.\d+", real_version) and real_version == open(os.path.join(os.path.dirname(os.path.abspath(app.__file__)), "VERSION")).read().strip(), real_version
 assert post("api/secrets", {"clear": ["seerrKey"]})["done"] == 1 and app.secret("seerrKey") == ""
 fs.shutdown()
 srv.shutdown(); print("ALL TESTS PASSED")
