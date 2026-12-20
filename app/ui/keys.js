@@ -10,7 +10,12 @@ const kAt=v=>kAnchor&&kAnchor.tab===tab?v.findIndex(x=>x.name===kAnchor.name):-1
 function kSpan(v,a,b,on){for(let i=Math.min(a,b);i<=Math.max(a,b);i++){const x=v[i]; if(!x.cb)continue; on?SEL.add(x.list.filter(safeHere).map(f=>f.id)):SEL.remove(x.list.map(f=>f.id))}}   // Review cards (no tick) are skipped
 function kMark(v,j){kRov=v[j].name; kIn=true; v.forEach((y,i)=>y.ctl.tabIndex=i===j?0:-1)}
 function kFocus(v,j){kMark(v,j); const x=v[j]; x.card.style.scrollMarginBottom='calc(var(--barh,0px) + 16px)'; x.ctl.focus({preventScroll:true}); x.card.scrollIntoView({block:'nearest'})}
-function kRange(v,i){const a=kAt(v); if(a<0){if(v[i].cb)v[i].cb.click(); return}   // no anchor: a plain tick
+let kRun=null;   // {anchor, prev: card name -> the file ids picked there before}: what the current Shift+Arrow run changed, so moving back inside the span undoes it
+function kRunSpan(v,a,j){if(!kRun||kRun.anchor!==kAnchor)kRun={anchor:kAnchor,prev:new Map()}; const lo=Math.min(a,j), hi=Math.max(a,j);
+ v.forEach((x,i)=>{if(!x.cb)return; if(i<lo||i>hi){const ids=kRun.prev.get(x.name); if(ids){SEL.remove(x.list.map(f=>f.id)); SEL.add(ids); kRun.prev.delete(x.name)}}
+  else if(!kRun.prev.has(x.name))kRun.prev.set(x.name,x.list.filter(f=>picked.has(f.id)).map(f=>f.id))});
+ kSpan(v,a,j,kAnchor.on)}
+function kRange(v,i){kRun=null; const a=kAt(v); if(a<0){if(v[i].cb)v[i].cb.click(); return}   // no anchor: a plain tick
  kSpan(v,a,i,kAnchor.on); kHide(); repaint()}
 function kNext(v,i,k){const n=v.length; if(k==='ArrowRight')return Math.min(i+1,n-1); if(k==='ArrowLeft')return Math.max(i-1,0);
  const c=v.filter(x=>x.card.offsetTop===v[0].card.offsetTop).length, j=k==='ArrowDown'?i+c:i-c;   // the column count is read from the layout
@@ -44,8 +49,8 @@ document.addEventListener('keydown',e=>{
   e.preventDefault(); SEL.selectAllSafe(); kAnchor=null; repaint(); return}
  if(e.altKey||mod||!e.target.closest||!e.target.closest(KC))return;
  const v=kView(), i=v.findIndex(x=>x.ctl===e.target); if(i<0)return; const x=v[i];
- if(k.startsWith('Arrow')){e.preventDefault(); const j=kNext(v,i,k); if(j===i)return;
-  if(e.shiftKey){const a=kAt(v), fresh=a<0; if(fresh)kAnchor={name:x.name,on:true,tab}; kSpan(v,fresh?i:a,j,kAnchor.on); kHide(); repaint()}   // Shift+Arrow: the same range as a shift-click, from the anchor (the last plain tick) to the new focus; with no anchor, from here
+ if(k.startsWith('Arrow')){e.preventDefault(); const j=kNext(v,i,k); if(j===i)return; if(!e.shiftKey)kRun=null;   // a plain arrow ends the run
+  if(e.shiftKey){const a=kAt(v), fresh=a<0; if(fresh)kAnchor={name:x.name,on:true,tab}; kRunSpan(v,fresh?i:a,j); kHide(); repaint()}   // Shift+Arrow: the same range as a shift-click, from the anchor (the last plain tick) to the new focus; with no anchor, from here
   kFocus(v,j)}
  else if(k===' '){e.preventDefault(); if(!e.repeat){if(e.shiftKey)kRange(v,i); else if(x.cb)x.cb.click()}}
  else if(k==='Enter'){e.preventDefault(); if(!e.repeat)openDrawer(x.name)}

@@ -1,11 +1,11 @@
 /* actions.js: the calls that change files: move to Junk, restore, delete, keep (ignore), join. Move and Keep report through the banner (banner.js). */
-const HIDDEN=' from titles hidden by your search or filter';   // picks the user cannot see are named in every dialog (never act silently on them)
+const HIDDEN=' hidden by your search or filter';   // picks the user cannot see are named in every dialog (never act silently on them)
 function askClean(s){
- const videos=s.filter(f=>f.cat==='dup'||f.cat==='extra').length, hid=hiddenOf(s).length;
+ const videos=s.filter(f=>f.cat==='dup'||f.cat==='extra').length, hid=hiddenOf(s).length, lib=tab;   // lib: the page the dialog opened on, not the one that is live when OK is clicked
  const dk=f=>f.group+'|'+(f.dupkey||''); const tk=new Map(), al=new Map(); s.filter(f=>f.cat==='dup').forEach(f=>tk.set(dk(f),(tk.get(dk(f))||0)+1)); files.filter(f=>!f.junked&&f.lib===tab&&f.cat==='dup').forEach(f=>al.set(dk(f),(al.get(dk(f))||0)+1)); const lost=[...tk].filter(([k,n])=>n===al.get(k)).length;
  const inc=[hid?nf(hid,'file')+HIDDEN:'',videos?nf(videos,'video')+' you ticked yourself':''].filter(Boolean);
  modal('Move '+nf(s.length,'file')+' to Junk?',sz(total(s))+' in total'+(inc.length?', including '+inc.join(', and '):'')+'. Nothing is deleted and you can restore them.'+(lost?' WARNING: in '+lost+' title(s) you ticked every duplicate copy, so no copy would remain.':''),'Move to Junk','primary',()=>{
-  closeDrawer(); send('quarantine',{lib:tab,paths:[...new Set(s.map(f=>f.path))]},'moved to Junk')});
+  closeDrawer(); send('quarantine',{lib,paths:[...new Set(s.map(f=>f.path))]},'moved to Junk')});
 }
 function askKeep(s){   // Keep acts at once, unless some of the picks are hidden: then it says so first
  const hid=hiddenOf(s).length; if(!hid)return ignoreFiles(s);

@@ -58,7 +58,7 @@ const dEp=k=>{const m=/^S\d+E(\d+)$/i.exec(k); return m?'Episode '+(+m[1]):k};
 function dMovie(list,body){
  [...Object.keys(CATS),'junked'].forEach(k=>{const items=list.filter(f=>f.cat===k); if(!items.length)return; const lab=k==='junked'?'In Junk':CATS[k][0], ok=safeHere(items[0]);
   const sect=h('section',{className:'sect'},h('h3',{},...(ok?[dTick(items,'Tick all '+lab,'sec:'+k)]:[]),lab,h('small',{textContent:items.length+', '+sz(total(items))}),dTag(ok)));
-  if(k==='dup'){const [sets,loose]=dDupSets(items); sect.querySelector('h3 small').textContent=(sets.length===1&&!loose.length?'keep one of '+items.length+' copies':sets.length?sets.length+' sets of copies':items.length+' files')+', '+sz(total(items));
+  if(k==='dup'){const [sets,loose]=dDupSets(items); sect.querySelector('h3 small').textContent=(sets.length===1&&!loose.length?'keep one of '+items.length+' copies':sets.length?sets.length+' sets of copies':nf(items.length,'file'))+', '+sz(total(items));
    sets.forEach(([key,l])=>{const nm=dFilmName(key); sect.append(dDupPair(l,h('p',{className:'hint',textContent:(sets.length>1?nm+': ':'')+(l.length===2?'Two copies of this film. The one you do not keep moves to Junk.':l.length+' copies of this film. The ones you do not keep move to Junk.')}),nm))});
    if(loose.length){sect.append(h('p',{className:'hint',textContent:'These could not be matched to one film, so each is ticked on its own: you choose.'})); dFiles(loose).forEach(f=>sect.append(dFileRow(f)))}}
   else dFiles(items).forEach(f=>sect.append(dFileRow(f)));
