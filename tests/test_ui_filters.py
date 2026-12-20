@@ -46,14 +46,14 @@ def t_mcux3_6_ac1(b):   # Filters opens a dialog with the categories in view and
     assert labels == list(counts), labels   # in the CATS order, only the categories present in view (no Samples, no Empty folders)
     for kind, n in counts.items(): assert row(p, kind).locator(".ct").text_content() == str(n), (kind, row(p, kind).inner_text())
     for kind in ("Junk files", "Loose images"):
-        assert "risk" not in (row(p, kind).get_attribute("class") or "") and "Safe junk" in row(p, kind).inner_text()
+        assert "choose" not in (row(p, kind).get_attribute("class") or "") and "Safe junk" in row(p, kind).inner_text()
     for kind in ("Duplicates", "Multi-part films", "Extras", "Other files"):
-        r = row(p, kind); assert "risk" in r.get_attribute("class") and "You choose, never selected for you" in r.inner_text(), (kind, r.inner_text())
+        r = row(p, kind); assert "choose" in r.get_attribute("class") and "You choose, never selected for you" in r.inner_text(), (kind, r.inner_text())
         assert r.locator("input").evaluate("e=>getComputedStyle(e).borderTopStyle") == "dashed", "dashed warning box"
     assert row(p, "Junk files").locator("input").evaluate("e=>getComputedStyle(e).borderTopStyle") == "solid"
     assert [x.strip() for x in p.eval_on_selector_all("#popover .seg button", "e=>e.map(x=>x.textContent)")] == ["All", "Safe junk", "Needs your choice"]
     # Esc closes it, focus is back on the Filters button, and the selection is left alone (Esc does not clear it while a popover is open)
-    p.click(".poster:has(.ptitle:text-is('Delta')) .pick input"); before = picked(p); assert before
+    p.keyboard.press("Escape"); p.click(".poster:has(.ptitle:text-is('Delta')) .pick input"); before = picked(p); assert before
     open_filters(p); p.keyboard.press("Escape")
     assert not popover_open(p) and p.evaluate("document.activeElement===document.querySelector('#filters [aria-haspopup=dialog]')"), "Esc closes and gives the focus back"
     assert picked(p) == before, "Esc closed the popover only"
