@@ -690,11 +690,13 @@ def prune(folder, stop):
 
 
 def junk_stamp(stamp):
-    """The moment a file went to junk, from its junked.json stamp: epoch seconds as an int; 0 when there is no usable stamp (junk made by an older version)."""
+    """The moment a file went to junk, from its junked.json stamp: epoch seconds as an int; 0 when there is no usable stamp (junk made by an older version, or a stamp that is not a number)."""
     try:
         t = int(float(stamp))
+        if t <= 0:
+            return 1  # a numeric stamp of 0 or less is the earliest moment: due now (the purge deletes it at once), never a promise of more time
         datetime.date.fromtimestamp(t)  # rejects values no date can hold
-        return t if t > 0 else 0
+        return t
     except (TypeError, ValueError, OverflowError, OSError):
         return 0
 

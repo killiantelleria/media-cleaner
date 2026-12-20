@@ -106,11 +106,13 @@ def t_mcux3_8_ac5(b):   # 390 px: two columns, badges legible on their own backg
     p.click(".poster:first-child .open"); p.wait_for_selector("#drawer .frow"); assert no_h_scroll(p)
 
 def t_mcux3_8_never_more_than_allowed(b):   # days left are floored from the stamp: 1 day 23 hours left reads "1 d", never "2 d"; due now reads "0 d"
-    junk = [jfile("Almost", "S01/a.nfo", 12, off=-3600), jfile("Exact", "S01/a.nfo", 12, off=3600), jfile("Due", "S01/a.nfo", 14, off=-60), jfile("Fresh", "S01/a.nfo", 0, off=0)]
-    p = junk_page(b, junk); assert titles(p) == ["Due", "Almost", "Exact", "Fresh"] and badges(p) == ["0 d", "1 d", "2 d", "13 d"], (titles(p), badges(p))
+    junk = [jfile("Almost", "S01/a.nfo", 12, off=-3600), jfile("Exact", "S01/a.nfo", 12, off=3600), jfile("Due", "S01/a.nfo", 14, off=-60), jfile("Fresh", "S01/a.nfo", 0, off=0), jfile("Edge", "S01/a.nfo", 13, off=-3600)]
+    p = junk_page(b, junk); assert titles(p) == ["Due", "Edge", "Almost", "Exact", "Fresh"] and badges(p) == ["0 d", "0 d", "1 d", "2 d", "13 d"], (titles(p), badges(p))
     tip = p.eval_on_selector_all("#content .poster .timer", "els=>els.map(e=>[e.dataset.days,e.title])")
-    assert tip[1] == ["1", "At least 1 day left before it is deleted for good"] and tip[3] == ["13", "At least 13 days left before it is deleted for good"], tip
-    assert band(p).startswith("3 titles are deleted for good in 3 days or less"), band(p)   # Due, Almost and Exact are at 3 days or less; Fresh is not
+    assert tip[0] == ["0", "Due now: it is deleted for good at the next cleaning"], tip   # overdue
+    assert tip[1] == ["0", "Less than a day left before it is deleted for good"], tip   # 23 hours left: "0 d", but not due yet
+    assert tip[2] == ["1", "At least 1 day left before it is deleted for good"] and tip[4] == ["13", "At least 13 days left before it is deleted for good"], tip
+    assert band(p).startswith("4 titles are deleted for good in 3 days or less"), band(p)   # Due, Edge, Almost and Exact are at 3 days or less; Fresh is not
 
 def t_mcux3_8_time_zones(b):   # the days left do not depend on the browser's time zone (the old date maths did, around midnight)
     junk = title("Old Show", 12) + title("Mid Show", 11) + title("New Show", 2)
@@ -129,3 +131,30 @@ def t_mcux3_8_search_keeps_the_title_age(b):   # a search that matches only a ti
     assert titles(p) == ["Split", "Other"] and badges(p) == ["2 d", "9 d"], (titles(p), badges(p))   # not "13 d" for Split, and not sorted after Other
     assert band(p).startswith("1 title is deleted for good in 3 days or less"), band(p)
     p.click("#strip button:text-is('Select them')"); assert ids_picked(p) == sorted("junk:" + x for x in paths_of(split, "Split")), ids_picked(p)   # the hidden old.nfo too
+
+def later(p, seconds): p.clock.set_system_time(dt.datetime.fromtimestamp(p.evaluate("Date.now()") / 1000 + seconds, dt.timezone.utc))   # the page clock jumps ahead, no timer fires
+def fresh_page(b, junk=None):   # purge 14: "Soon" 11 days ago (3 d left, in the band), "Later" 10 days ago (4 d left); the page clock is the test's, installed before Junk opens
+    p = open_page(b, 1280, junk=junk or [*title("Soon", 11), *title("Later", 10)], settings=stg(14)); p.clock.install(); goto(p, "Junk"); p.wait_for_selector(".poster"); return p
+def t_mcux3_8_stays_fresh_timer(b):   # an open Junk page is not stale: a day later (no navigation) the 60 s timer redraws badges, tooltips, the soon class and the band
+    p = fresh_page(b); assert badges(p) == ["3 d", "4 d"] and band(p).startswith("1 title is "), (badges(p), band(p))
+    p.clock.fast_forward(86400 * 1000 + 120000)
+    p.wait_for_function("()=>[...document.querySelectorAll('#content .poster .timer')].map(e=>e.textContent.trim()).join()==='2 d,3 d'")
+    assert p.eval_on_selector_all("#content .poster .timer", "els=>els.map(e=>[e.dataset.days,e.classList.contains('soon'),e.title])") == [["2", True, "At least 2 days left before it is deleted for good"], ["3", True, "At least 3 days left before it is deleted for good"]]
+    assert "at least 2 days left" in p.get_attribute("#content .poster:first-child .open", "aria-label") and p.get_attribute("#content .poster:first-child .open", "aria-label").count("left") == 1, "the label is rebuilt, not appended to"
+    assert band(p).startswith("2 titles are deleted for good in 3 days or less"), band(p)
+    assert titles(p) == ["Soon", "Later"] and not p.errors, p.errors
+
+def t_mcux3_8_stays_fresh_visible(b):   # coming back to the tab (visibilitychange) refreshes at once, without waiting for the timer
+    p = fresh_page(b); p.wait_for_timeout(600); later(p, 86400 + 120)   # time passed while the tab slept: no timer has fired
+    assert badges(p) == ["3 d", "4 d"]; p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    p.wait_for_function("()=>[...document.querySelectorAll('#content .poster .timer')].map(e=>e.textContent.trim()).join()==='2 d,3 d'"); assert band(p).startswith("2 titles")
+    p.evaluate("Object.defineProperty(document,'hidden',{value:true,configurable:true})"); later(p, 86400); p.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    p.wait_for_timeout(200); assert badges(p) == ["2 d", "3 d"], "a hidden tab does not redraw"
+
+def t_mcux3_8_timer_lifecycle(b):   # one timer while on Junk, none on other pages, no second one when Junk draws again or is entered again
+    p = fresh_page(b); p.evaluate("window.__si=[]; window.__ci=[]; const si=window.setInterval, ci=window.clearInterval; window.setInterval=(f,t,...a)=>{const i=si(f,t,...a); if(t===60000)__si.push(i); return i}; window.clearInterval=(i)=>{__ci.push(i); return ci(i)}")
+    first = p.evaluate("jTimer"); assert first
+    p.fill("#q", "S"); p.fill("#q", ""); p.wait_for_selector(".poster"); assert p.evaluate("__si") == [] and p.evaluate("jTimer") == first, "drawing Junk again starts no second timer"
+    goto(p, "Movies"); p.wait_for_selector(".empty, .poster"); assert p.evaluate("jTimer") == 0 and first in p.evaluate("__ci"), "leaving Junk clears its timer"
+    p.clock.fast_forward(5 * 60 * 1000); assert not p.errors, p.errors
+    goto(p, "Junk"); p.wait_for_selector(".poster"); assert p.evaluate("jTimer") != 0 and len(p.evaluate("__si")) == 1 and badges(p) == ["3 d", "4 d"]
