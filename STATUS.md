@@ -6,14 +6,16 @@ Release R0 (1.1.2, no visible change): move the 1.1.1 page code verbatim into ap
 add the seams for later lanes, split tests/test_ui.py by page. Done-check: `python tests/test_app.py && python tests/test_ui.py`.
 
 ## Done
-- Red tests (d79d4ba), the split (f309b3d), the /ui route (this commit)
+- Red tests (d79d4ba), the split (f309b3d), the /ui route (cc2257f), evidence run (this commit)
+- Real run: app.py on scratch data, Playwright 1280 + 390 (mouse and touch), 6 pages + drawer: 14 screenshots byte-identical to 1.1.1,
+  DOM identical, 2980 elements with identical geometry and computed style, 0 console errors / failed requests / clienterror posts
 - Test restructure: tests/uifake.py (fake server, helpers, goto()), tests/test_ui.py is the runner, tests moved to test_ui_menu/library/requests/settings/organise.py
 
 ## In progress
-- Evidence run (real app, screenshots before/after) and the report
+- nothing: lane done, waiting for the conductor
 
 ## Next step
-Run scratch-MCUX3-1/shots.py on the worktree into after/, compare with before/ (pixels, computed styles, DOM), report.
+Conductor: review the diff (edited lines are listed in tests/test_app.py MOVE_EDITED), merge, deploy R0 and check the kNAS gate CSP.
 
 ## Files touched
 - app/ui/*.js (14), app/ui/*.css (9): moved code + seams; app/ui.js, app/ui.css deleted; app/ui.html: links, scripts, #banner #strip #popover; app/VERSION 1.1.2
@@ -49,4 +51,4 @@ Run scratch-MCUX3-1/shots.py on the worktree into after/, compare with before/ (
   GREEN: python tests/test_ui.py -> exit 0: "console errors: 0, api/clienterror posts: 0", ALL UI TESTS PASSED
 
 ## Cleanup owed
-- C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCUX3-1 (scratch scripts and screenshots)
+- C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCUX3-1 (evidence: shots.py, split_ui.py, split_tests.py, before2/, after2/); no server or browser left running
