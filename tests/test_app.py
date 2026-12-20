@@ -393,7 +393,8 @@ assert json.loads(get("api/all")[1])["version"] == {"number": "1.1.0", "build": 
 open(app.BUILD_FILE, "w").write("3f9c2a1 2026-12-20 09:14\n")
 assert json.loads(get("api/all")[1])["version"] == {"number": "1.1.0", "build": "3f9c2a1", "deployed": "2026-12-20 09:14"}
 app.VERSION_FILE = os.path.join(os.path.dirname(app.__file__), "VERSION")
-assert open(app.VERSION_FILE).read().strip() == "1.1.0" and json.loads(get("api/all")[1])["version"]["number"] == "1.1.0"
+real_version = open(app.VERSION_FILE).read().strip()
+assert real_version and json.loads(get("api/all")[1])["version"]["number"] == real_version
 assert post("api/secrets", {"clear": ["seerrKey"]})["done"] == 1 and app.secret("seerrKey") == ""
 fs.shutdown()
 srv.shutdown(); print("ALL TESTS PASSED")

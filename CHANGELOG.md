@@ -2,6 +2,11 @@
 
 All notable changes to this project are listed here, in the style of [Keep a Changelog](https://keepachangelog.com).
 
+## [1.1.1] - 2026-12-20
+
+### Changed
+- The Update Plex header button now shows only on TV shows, Movies, Junk and Organise (not on Requests or Settings).
+
 ## [1.1.0] - 2026-12-19
 
 ### Added
