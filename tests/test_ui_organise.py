@@ -209,3 +209,32 @@ def t_mcux3_9_fix_hostile_and_esc(b):   # names are text, never markup; Esc clos
     assert "<img src=x onerror=window.__pwn=1>" in p.inner_text(".org") and "<b id=pwn>Coll</b>" in p.inner_text(".org")
     n = len(posted("/api/split")); p.check(".org input[aria-label='Fine (2002)']"); move_btn(p).click(); p.wait_for_selector("#modal.show"); p.keyboard.press("Escape")
     p.wait_for_selector("#modal:not(.show)", state="attached"); p.wait_for_timeout(200); assert len(posted("/api/split")) == n and ticked(p) == ["Fine (2002)"]
+
+# ---- polish round (round-2 review of 2403bc3): dismissable persistent toasts, re-click while on Organise, nits ----
+def t_mcux3_9_polish_toast(b):   # a stay toast has a 44 px Dismiss and goes away when you change page; an ordinary toast has neither
+    for w in (1280, 390):
+        p = org(b, w); p.clock.install(); pick3(p); answer(p, "split", abort=True); confirm(p); toast_text(p)
+        d = p.locator("#toast button[aria-label='Dismiss']"); assert d.count() == 1, w; bb = d.bounding_box(); assert bb["width"] >= 43.5 and bb["height"] >= 43.5, (w, bb)
+        assert not [s for s in short_controls(p) if "Dismiss" in s[0] or s[0] == "BUTTON:"], short_controls(p)
+        assert p.inner_text("#toast") == UNSURE, "the X adds no text"
+        d.click(); p.wait_for_selector("#toast:not(.show)", state="attached")
+        confirm(p); toast_text(p); goto(p, "Requests"); p.wait_for_timeout(150); assert p.locator("#toast.show").count() == 0, (w, "a persistent toast does not follow you to another page")
+        p.evaluate("toast('hello')"); assert p.locator("#toast button[aria-label='Dismiss']").count() == 0 and p.inner_text("#toast") == "hello"
+        goto(p, "Settings"); p.wait_for_timeout(150); assert p.locator("#toast.show").count() == 1, "an ordinary toast keeps its own 6 s"
+        forgive(p)
+
+def t_mcux3_9_polish_reclick(b):   # click Organise in the menu while on it: the old page is locked at once, and Undo cannot throw
+    p = org(b, 1280); ce = len(CLIENT_ERRORS)
+    p.evaluate("()=>{const f0=window.fetch.bind(window); window.__held=[]; window.fetch=(u,i)=>(!(i&&i.method)&&/api\\/split$/.test(String(u)))?new Promise(res=>window.__held.push(()=>res(f0(u,i)))):f0(u,i)}")
+    pick3(p); p.click("#nav .nav:has-text('Organise')"); p.wait_for_function("window.__held.length===1")
+    assert p.get_by_role("button", name="Undo the last move").is_disabled() and move_btn(p).is_disabled() and p.locator(".org .opt input:enabled").count() == 0, "locked while the plan is on its way"
+    assert p.get_attribute(".org .obar button[aria-label='Clear selection']", "aria-disabled") == "true"
+    p.evaluate("putBack()")   # what a click would run: it must do nothing, not throw on the missing plan
+    p.evaluate("window.__held.forEach(f=>f())"); p.wait_for_function("document.querySelectorAll('.org .opt input:enabled').length===8"); p.wait_for_timeout(200)
+    assert not p.errors and len(CLIENT_ERRORS) == ce and ticked(p) == [] and posted("/api/split-undo") == [], (p.errors, posted("/api/split-undo"))
+
+def t_mcux3_9_polish_nits(b):   # no Select all when no film can move; a blocked id in the selection is never sent
+    p = org(b, 1280, plan=[film("c1", "Coastline Collection", "Coastline (2005)", 6_000_000_000, blocked="Coastline (2005).mkv already exists there")], undo=None)
+    t = p.inner_text(".org .obar"); assert "Select all" not in t and "All 0" not in t and "0 of 0" in t, t
+    p = org(b, 1280); n = len(posted("/api/split")); p.evaluate("splitSel.add('c1'); orgSync()"); move_btn(p).click(force=True); p.wait_for_timeout(200)
+    assert not p.locator("#modal.show").count() and len(posted("/api/split")) == n, "a blocked film is never in the move"

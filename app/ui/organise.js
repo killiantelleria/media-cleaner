@@ -17,23 +17,23 @@ function orgSync(){   // paint the selection, the counts and the locks from spli
   if(OC.undo){OC.undo.disabled=readOnly||lock; OC.unote.textContent=splitBusy===PUTTING?PUTTING:OC.unoteText}
   if(!OC.sum)return;
   OC.sum.replaceChildren(...(splitBusy?[h('b',{textContent:splitBusy})]:[h('b',{textContent:n+' of '+oplural(m,'film','films')}),h('span',{textContent:' selected to move'})]));
-  OC.pick.textContent=n===m?'All '+m+' selected':'Select all '+m; OC.pick.setAttribute('aria-disabled',lock||n===m); OC.clr.setAttribute('aria-disabled',lock||!n);   // aria-disabled, not disabled: a keyboard user keeps focus when the button goes inactive
+  OC.pick.style.display=m?'':'none'; OC.pick.textContent=n===m?'All '+m+' selected':'Select all '+m; OC.pick.setAttribute('aria-disabled',lock||n===m); OC.clr.setAttribute('aria-disabled',lock||!n);   // aria-disabled, not disabled: a keyboard user keeps focus when the button goes inactive
   OC.go2.querySelector('span').textContent=n===1?'Move 1 film into its own folder':'Move '+n+' films into their own folders'; OC.go2.disabled=readOnly||!n||lock}
 async function organiseRun(path,body,busy,verdict){   // POST one call; the busy lock is always released; a reply that is not a clean answer is reported as unconfirmed
-  if(oLocked())return; splitBusy=busy; orgSync(); let msg=UNSURE, stay=true, ok=false;
-  try{const res=await fetch('api/'+path,{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:JSON.stringify(body)}), r=await res.json();
+  if(oLocked())return; let msg=UNSURE, stay=true, ok=false;
+  try{splitBusy=busy; orgSync(); const res=await fetch('api/'+path,{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:JSON.stringify(body)}), r=await res.json();
     if(!res.ok||typeof r.done!=='number'||!Array.isArray(r.errors))throw new Error('unexpected reply'); [msg,stay]=verdict(r); ok=true}
   catch(e){msg=UNSURE; stay=true}
   finally{splitBusy=''}
   toast(msg,null,stay); if(!ok)return orgSync();
   splitPlan=null; orgSync();   // the plan on screen is old now: locked until the refreshed one is drawn
   try{await load(true)}catch(e){toast(msg+' The page could not refresh: Reload Organise to see the current state.',null,true)}}
-const putBack=()=>{const c=splitPlan.undo.count||0; organiseRun('split-undo',{},PUTTING,r=>{const f=Math.max(r.errors.length,c-r.done);
+const putBack=()=>{if(oLocked())return; const c=splitPlan.undo.count||0; organiseRun('split-undo',{},PUTTING,r=>{const f=Math.max(r.errors.length,c-r.done);
   return r.errors.length?[r.done+' put back, '+f+' not put back: '+r.errors[0],true]:[oplural(r.done,'file','files')+' put back',false]})};
 async function renderOrganise(){
   $('title').textContent='Organise movies'+(readOnly?' (preview, nothing can change)':''); $('filters').replaceChildren(); $('bar').style.display='none'; actions();
   $('sub').textContent='Give each film its own folder (Title (Year)), the way Radarr and Plex expect. You see the plan first, and the last move can be undone.';
-  if(!splitPlan){if(!$('content').querySelector('.org'))$('content').innerHTML='<div class="empty"><b>Looking for collection folders</b>This takes a few seconds.</div>';   // after a move the old page stays (locked) until the new plan is in
+  if(!splitPlan){if(!$('content').querySelector('.org'))$('content').innerHTML='<div class="empty"><b>Looking for collection folders</b>This takes a few seconds.</div>'; else orgSync();   // after a move the old page stays (locked) until the new plan is in
     try{await fetchPlan()}catch(e){OC=null; return $('content').replaceChildren(h('div',{className:'empty'},h('b',{textContent:'The plan did not load'}),document.createTextNode('Open Organise again in a moment.')))}}
   if(tab!=='organise')return;   // the owner went to another page while the plan was coming
   const p=h('div',{className:'panel org'}), items=splitPlan.items; OC={rows:[],grps:[],movable:items.filter(i=>!i.blocked)};
@@ -57,7 +57,7 @@ async function renderOrganise(){
     const live=e=>e.currentTarget.getAttribute('aria-disabled')!=='true';
     OC.sum=h('div',{className:'osum',role:'status'}); OC.pick=h('button',{className:'btn',onclick:e=>{if(!live(e))return; OC.movable.forEach(i=>splitSel.add(i.id)); orgSync()}});
     OC.clr=h('button',{className:'btn oclr',ariaLabel:'Clear selection',title:'Clear selection',innerHTML:oico('x'),onclick:e=>{if(!live(e))return; splitSel.clear(); orgSync()}});
-    OC.go2=obtn('folder','',{className:'btn primary',onclick:()=>{if(oLocked())return; const ids=items.filter(i=>splitSel.has(i.id)).map(i=>i.id), n=ids.length; if(!n)return; const w=oplural(n,'film','films');
+    OC.go2=obtn('folder','',{className:'btn primary',onclick:()=>{if(oLocked())return; const ids=items.filter(i=>splitSel.has(i.id)&&!i.blocked).map(i=>i.id), n=ids.length; if(!n)return; const w=oplural(n,'film','films');
       modal('Move '+w+'?','Each film gets its own folder, named Title (Year). Nothing is overwritten and you can undo it.','Move '+w,'primary',()=>organiseRun('split',{ids},'Moving '+w+'...',r=>
         r.errors.length?[r.done+' moved, '+Math.max(n-r.done,1)+' not moved: '+r.errors[0],true]:[oplural(r.done,'film','films')+' moved',false]))}});
     const bar=h('div',{className:'obar'},OC.sum,OC.pick,OC.clr,OC.go2); p.append(bar);
