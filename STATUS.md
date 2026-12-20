@@ -50,6 +50,12 @@ Conductor: merge lane/MCUX3-8 into batch/MC-UX-3, run the full suite on the merg
   RED: same run -> exit 1: t_mcux3_8_drawer_date AssertionError (date missing)
   GREEN: same command -> exit 0
 
+## Fix round (review of ba6b245, owner: never promise more time than the purge allows)
+- app.py: `junkedTs` (epoch seconds int, 0 unknown) next to `junked`; non-dict junked.json guarded. junk.js: days left = floor((oldest stamp of the whole title + purgeDays*86400 - now)/86400) clamped at 0, no time zone, future/no stamp = unknown, search never changes a title's age, band selects all files of its titles, data-days instead of parseInt, tooltip "At least N days left...". core.js needs no change: its spread already carries junkedTs.
+- tests/uifake.py: request_queue_size 256 (2abaa07), batch merge was already up to date.
+  RED: python tests/test_app.py -> exit 1: KeyError: 'junkedTs'; run.py test_ui_junk -> t_mcux3_8_never_more_than_allowed / time_zones / future_stamp / search_keeps_the_title_age AssertionError (e.g. ['2 d','2 d'] for 1 d 23 h; Kiritimati ['1 d','2 d','11 d'])
+  GREEN: python tests/test_app.py -> ALL TESTS PASSED; run.py test_ui_junk -> 10 ok
+
 ## Note on the full run
 Plain `python tests/test_ui.py` failed under heavy host load (other lanes running): Chromium got ERR_CONNECTION_REFUSED from the fake server (stdlib listen backlog 5), a different set of unrelated tests each time; every one passed alone. With the backlog raised to 256 (scratch/full.py, not committed) the whole suite passed.
 
