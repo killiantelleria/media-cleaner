@@ -259,6 +259,39 @@ assert get("api/delete", data=b"{}")[0] == 403
 app.READ_ONLY = True
 assert json.loads(get("api/delete", data=b"{}", extra={"X-Cleaner": "1"})[1])["done"] == 0 and app.junk_list()
 app.READ_ONLY = False
+# MC-UX-3 FIXB D2: the dialog of "Run low-risk clean now" says what the run will do: GET /api/clean-preview counts what moves and what is erased for good
+base_settings = app.read_json("settings.json", {})
+for rel in ("pv-old.txt", "pv-edge.txt", "pv-fresh.txt", "pv-nostamp.txt"): mk("_junk/media/tv/Show A/S01/" + rel)
+stamps, nowt = app.read_json("junked.json", {}), time.time()
+stamps.update({"media/tv/Show A/S01/pv-old.txt": nowt - 14.9 * 86400, "media/tv/Show A/S01/pv-edge.txt": nowt - 14 * 86400 + 30, "media/tv/Show A/S01/pv-fresh.txt": nowt - 3600}); app.write_json("junked.json", stamps)
+mk(show + "pv-new1.txt"); mk(show + "pv-new2.nfo")
+app.write_json("settings.json", app.clean_settings({"keep": ["keep me"], "purgeDays": 0}))
+pv = app.clean_preview(); n0 = pv["moves"]; assert n0 >= 2 and pv["deletes"] == 0 and pv["purgeDays"] == 0 and not pv["overLimit"], pv   # purge off: nothing is erased
+app.write_json("settings.json", app.clean_settings({"keep": ["keep me"], "purgeDays": 14}))
+pv = app.clean_preview(); assert pv["moves"] == n0 and pv["deletes"] == 1 and pv["purgeDays"] == 14 and pv["deleteSize"] == 10, pv   # 14.9 days: erased; 13.99 days, 1 hour and no stamp: kept (strict, as delete_junk)
+code, body = get("api/clean-preview"); assert code == 200 and json.loads(body) == pv, body
+app.READ_ONLY = True; assert json.loads(get("api/clean-preview")[1]) == pv and get("api/clean-preview", user=None)[0] == 401; app.READ_ONLY = False   # a look, allowed in preview mode
+assert os.path.exists(os.path.join(d, show, "pv-new1.txt")) and os.path.exists(os.path.join(d, "_junk/media/tv/Show A/S01/pv-old.txt")), "the preview changes nothing"
+app.write_json("settings.json", app.clean_settings({"keep": ["keep me"], "purgeDays": 14, "limit": 1})); pv = app.clean_preview()
+assert pv["moves"] == 0 and pv["overLimit"] == n0 and pv["limit"] == 1 and pv["deletes"] == 1, pv   # over the limit nothing moves, the purge still runs
+app.write_json("settings.json", app.clean_settings({"keep": ["keep me"], "purgeDays": 14}))
+run = app.run_auto("test"); assert run["moved"] == n0 and run["deleted"] == 1, run
+assert not os.path.exists(os.path.join(d, "_junk/media/tv/Show A/S01/pv-old.txt")) and all(os.path.exists(os.path.join(d, "_junk/media/tv/Show A/S01/" + n)) for n in ("pv-edge.txt", "pv-fresh.txt", "pv-nostamp.txt"))
+assert json.loads(get("api/run", data=b"{}", extra={"X-Cleaner": "1"})[1]).get("deleted") == 0, "/api/run says how many were erased"
+mk("_junk/media/tv/Show A/S01/pv-old2.txt"); st = app.read_json("junked.json", {}); st["media/tv/Show A/S01/pv-old2.txt"] = nowt - 20 * 86400; app.write_json("junked.json", st)
+pv = app.clean_preview(); out = json.loads(get("api/run", data=b"{}", extra={"X-Cleaner": "1"})[1]); assert pv["deletes"] == out["deleted"] == 1 and out["done"] == pv["moves"], (pv, out)   # the count shown is what the run erases
+app.write_json("settings.json", base_settings)
+for rel in ("pv-edge.txt", "pv-fresh.txt", "pv-nostamp.txt"): os.remove(os.path.join(d, "_junk/media/tv/Show A/S01/" + rel))
+st = app.read_json("junked.json", {}); app.write_json("junked.json", {k: v for k, v in st.items() if "/pv-" not in k})
+# MC-UX-3 FIXB D12: a film the last move left alone in a shared folder is reported (the plan no longer lists it), a film in its own folder is not
+bond = "media/movies/Bond Collection/"; mk(bond + "Dr.No.1962.1080p.mkv", 900*MB); mk(bond + "Goldfinger.1964.1080p.mkv", 900*MB); mk(bond + "Goldfinger.1964.1080p.srt", 20)
+assert app.split_left("movies") == [], "no move yet, nothing was left behind"
+plan = {i["film"]: i for i in app.split_plan("movies")}; assert sorted(plan) == ["Dr No (1962)", "Goldfinger (1964)"], sorted(plan)
+assert app.split_apply("movies", [plan["Dr No (1962)"]["id"]])["done"] == 1 and not app.split_plan("movies"), "one film left in the folder: the plan is empty"
+assert app.split_left("movies") == [{"folder": "Bond Collection", "film": "Goldfinger (1964)"}], app.split_left("movies")
+assert json.loads(get("api/split")[1])["left"] == app.split_left("movies") and json.loads(get("api/split")[1])["items"] == []
+assert app.split_undo()["done"] == 1 and app.split_left("movies") == [] and len(app.split_plan("movies")) == 2, "undone: nothing left behind"
+shutil.rmtree(os.path.join(d, "media/movies/Bond Collection"))
 left = len(app.junk_list())
 assert get("api/settings", data=b'{"purgeDays": 7}', extra={"X-Cleaner": "1"})[0] == 200 and app.settings()["purgeDays"] == 7
 assert json.loads(get("api/delete", data=b"{}", extra={"X-Cleaner": "1"})[1])["done"] == left

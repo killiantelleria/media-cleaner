@@ -6,7 +6,7 @@ def mv(rel, size, cat, **kw):   # a Movies file of "Film X"
     return {"path": "media/movies/Film X (2020)/" + rel, "group": "Film X", "year": "2020", "folder": "Film X (2020)", "name": rel, "size": size, "cat": cat, **kw}
 def tvx(rel, size, cat, group="Show S", **kw):
     return {"path": "media/tv/%s/%s" % (group, rel), "group": group, "year": "", "folder": rel.split("/")[0] if "/" in rel else "", "name": rel, "size": size, "cat": cat, **kw}
-HOW = "720p/1080p first, better source, HEVC, smaller file"   # the Duplicates settings of the fake: dupGood [720, 1080], source, HEVC, smaller
+HOW = "720p or 1080p first, then the better source, then HEVC, then the smaller file"   # the Duplicates settings of the fake: dupGood [720, 1080], source, HEVC, smaller
 Q1080, Q720 = "Film.X.2020.1080p.BluRay.x264.mkv", "Film.X.2020.720p.WEB-DL.x265.mkv"
 SECTION5 = [   # (file, expected reason): one file of each case of spec 5
     (mv("thumbs.db", 4000, "junk"), "System leftover"), (mv("x.nfo", 10**6, "junk"), "Info file written by a downloader"),
@@ -17,7 +17,7 @@ SECTION5 = [   # (file, expected reason): one file of each case of spec 5
     (mv("Deleted.mkv", 2 * 10**7, "extra"), "Video under 50 MB, such as a deleted scene. Never selected for you"),
     (mv("notes.docx", 10**5, "other"), "Not a video, subtitle or picture (.docx). Never selected for you"),
     (mv("Film.X.CD1.avi", 3 * 10**8, "parts"), "Part 1 of a film split into pieces"), (mv("Film.X.CD2.avi", 3 * 10**8, "parts"), "Part 2 of a film split into pieces"),
-    (mv(Q1080, 19 * 10**8, "dup", dupkey="same film", best=True), "Suggested: keeps the copy that " + HOW), (mv(Q720, 944 * 10**6, "dup", dupkey="same film", best=False), "Another copy of this film")]
+    (mv(Q1080, 19 * 10**8, "dup", dupkey="same film", best=True), "Suggested copy to keep: " + HOW + "."), (mv(Q720, 944 * 10**6, "dup", dupkey="same film", best=False), "Another copy of this film")]
 SOME_TV = [tvx("S01/readme.txt", 10, "junk", "Show A")]
 
 def card(p, title): return p.locator(".poster:has(.ptitle:text-is('%s'))" % title)

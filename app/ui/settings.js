@@ -28,6 +28,24 @@ function connButtons(){
  return [forget('seerrKey','Seerr key','Daily retries stop until you type a key again.','Seerr key forgotten'),forget('plexToken','Plex token','The cleaner will stop telling Plex to rescan until you type a token again.','Plex token forgotten'),
   h('button',{className:'btn',textContent:'Test Seerr',onclick:async()=>{const r=await post('seerr-test',{seerrUrl:cv('seerrUrl'),seerrKey:cv('seerrKey')}); toast(r.errors.length?r.errors[0]:'Seerr works: signed in as '+r.who+'. Failed requests waiting: '+r.failed)}}),
   h('button',{className:'btn',textContent:'Test Plex',onclick:async()=>{const r=await post('plex-test',{plexUrl:cv('plexUrl'),plexToken:cv('plexToken')}); toast(r.errors.length?r.errors[0]:'Plex works: '+r.libraries+' libraries')}})]}
+const purgeNote=d=>d>0?' Files that have been in Junk for more than '+d+' days are deleted for good at each run.':'';
+let cleaning=false;
+async function runClean(){   // the saved settings run; the toast says what moved and, when the purge is on, what was deleted from Junk
+ if(cleaning)return; cleaning=true; toast('Working...',null,true); let r;
+ try{r=await api('run',{})}catch(e){cleaning=false; return toast('That did not work: '+e.message)}
+ cleaning=false; const msg=(r.errors||[])[0]||r.error||'', done=Number(r.done)||0, del=Number(r.deleted)||0;
+ toast((del?done+' moved to Junk, '+del+' deleted from Junk':msg?done+' moved to Junk':done+' files moved to Junk')+(msg?'. '+msg:''));
+ try{await load(true)}catch(e){render()}}
+async function askRunClean(){   // the dialog says what this run will do, counted by the server with the saved settings (GET api/clean-preview)
+ const tail=dirty?', not the changes you have not saved yet.':'.';
+ if(readOnly)return modal('Clean all low-risk files now?','They are moved to Junk and can be restored. The saved settings are used'+tail,'Clean now','primary',runClean);
+ toast('Checking what would be cleaned...',null,true); let pv;
+ try{const res=await fetch('api/clean-preview'); pv=await res.json(); if(!res.ok||typeof pv.moves!=='number'||typeof pv.deletes!=='number')throw new Error('not a count')}
+ catch(e){return toast('Could not check what would be cleaned. Try again in a moment.')}
+ $('toast').classList.remove('show');
+ if(!pv.deletes)return modal('Clean all low-risk files now?','They are moved to Junk and can be restored. The saved settings are used'+tail,'Clean now','primary',runClean);
+ const mv=pv.overLimit?'Nothing will be moved to Junk: '+pv.overLimit+' files is over the limit of '+pv.limit+'.':pv.moves?nf(pv.moves,'file')+' will be moved to Junk and can be restored.':'Nothing will be moved to Junk.';
+ modal('Clean all low-risk files now?',mv+' '+nf(pv.deletes,'file')+' will be deleted for good: '+(pv.deletes===1?'it has':'they have')+' been in Junk for more than '+pv.purgeDays+' days ('+sz(pv.deleteSize)+'). This cannot be undone. The saved settings are used'+tail,'Clean and delete','danger',runClean,'DELETE')}
 function cleaningTab(s,p){
  p.append(h('h3',{textContent:'Low risk: ticked for you and allowed on the schedule'}));
  Object.entries(HELP).forEach(([k,[title,text]])=>{p.append(toggle(s.low[k],v=>s.low[k]=v,title,text,(k==='extra'||k==='other')?'high risk by default':''))});
@@ -36,13 +54,13 @@ function cleaningTab(s,p){
  list('File types treated as junk (comma separated)',s.extensions.join(', '),v=>s.extensions=v,'.txt, .nfo, .url');
  list('Never touch names containing',s.keep.join(', '),v=>s.keep=v,'for example: Director, Extras');
  p.append(h('h3',{textContent:'Schedule'}));
- p.append(toggle(s.schedule.on,v=>s.schedule.on=v,'Clean low-risk files automatically','They are moved to Junk, where you can restore them.'+(nextRun?' Next run: '+nextRun+'.':'')));
+ const auto=toggle(s.schedule.on,v=>s.schedule.on=v,'Clean low-risk files automatically','They are moved to Junk, where you can restore them.'+purgeNote(s.purgeDays)+(nextRun?' Next run: '+nextRun+'.':'')); p.append(auto);   // the text follows the Delete from Junk days below
  const time=h('input',{type:'time',className:'field',value:s.schedule.time,ariaLabel:'Time'}); time.onchange=()=>{s.schedule.time=time.value; touch()};
  p.append(h('div',{className:'inline'},sel([['daily','Every day'],['weekly','Every week']],s.schedule.every,v=>s.schedule.every=v,'How often'),sel(['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'].map((d,i)=>[i,d]),s.schedule.day,v=>s.schedule.day=Number(v),'Day, for weekly'),'at',time));
- p.append(h('h3',{textContent:'Safety'}),h('div',{className:'inline'},'Delete from Junk after',num(s.purgeDays,v=>s.purgeDays=v,'Days'),'days (0 = never)'),h('div',{className:'inline'},'Stop an automatic run above',num(s.limit,v=>s.limit=v,'Limit'),'files'));
- p.append(h('h3',{textContent:'Clean now'}),h('div',{className:'inline'},h('button',{className:'btn',textContent:'Run low-risk clean now',onclick:()=>modal('Clean all low-risk files now?','They are moved to Junk and can be restored. The saved settings are used'+(dirty?', not the changes you have not saved yet.':'.'),'Clean now','primary',()=>send('run',{},'moved to Junk'))})));
+ p.append(h('h3',{textContent:'Safety'}),h('div',{className:'inline'},'Delete from Junk after',num(s.purgeDays,v=>{s.purgeDays=v; auto.querySelector('small').textContent='They are moved to Junk, where you can restore them.'+purgeNote(v)+(nextRun?' Next run: '+nextRun+'.':'')},'Days'),'days (0 = never)'),h('div',{className:'inline'},'Stop an automatic run above',num(s.limit,v=>s.limit=v,'Limit'),'files'));
+ p.append(h('h3',{textContent:'Clean now'}),h('div',{className:'inline'},h('button',{className:'btn',textContent:'Run low-risk clean now',onclick:askRunClean})));
  p.append(h('h3',{textContent:'Kept (ignored) items: '+ignoredList.length}));
- if(!ignoredList.length)p.append(h('p',{className:'sub',textContent:'Nothing ignored. Use "Keep (ignore)" on files you want left alone, such as an alternate ending.'}));
+ if(!ignoredList.length)p.append(h('p',{className:'sub',textContent:'Nothing ignored. Use "Keep" on files you want left alone, such as an alternate ending.'}));
  ignoredList.forEach(i=>p.append(h('div',{className:'opt'},h('div',{},h('b',{textContent:i.group+' / '+i.name}),h('small',{textContent:i.cat+', since '+i.when})),h('button',{className:'btn',textContent:'Stop ignoring',onclick:async()=>{await api('unignore',{lib:i.lib,paths:[i.path]}); load()}}))))}
 function duplicatesTab(s,p){
  const again=()=>{touch(); renderSettings()};
@@ -56,7 +74,7 @@ function duplicatesTab(s,p){
  p.append(presets,res,h('div',{className:'inline'},yn([[true,'Prefer a better source'],[false,'Ignore where the video came from']],s.dupSource,v=>s.dupSource=v,'Source')),
   h('div',{className:'inline'},yn([[true,'Prefer HEVC (x265)'],[false,'Ignore the encoding']],s.dupHevc,v=>s.dupHevc=v,'HEVC')),
   h('div',{className:'inline'},sel([['smaller','Between equals, keep the smaller file'],['larger','Between equals, keep the larger file']],s.dupSize,v=>s.dupSize=v,'Size')),
-  h('p',{className:'sub',textContent:'A better source means BluRay and WEB-DL over HDTV, DVD or a camera copy. HEVC (x265) gives smaller files at the same quality. With nothing ticked, the highest resolution wins. This only suggests which boxes to tick: nothing is removed until you press Clean.'}))}
+  h('p',{className:'sub',textContent:'A better source means BluRay and WEB-DL over HDTV, DVD or a camera copy. HEVC (x265) gives smaller files at the same quality. With nothing ticked, the highest resolution wins. This only suggests which copy to keep: nothing moves to Junk until you press Move to Junk.'}))}
 function connectionsTab(s,p){
  p.append(h('p',{className:'sub',textContent:'Saved on the server in the cleaner\'s own settings. Keys are never shown again: leave a key box empty to keep the saved one. Test checks what is typed in the boxes, before you save.'}));
  p.append(h('details',{className:'sub'},h('summary',{textContent:'Where do I find these?'}),
@@ -89,7 +107,7 @@ function logsTab(s,p){
  p.append(h('div',{className:'inline'},h('button',{className:'btn',textContent:'Refresh',onclick:loadLog}),h('a',{href:'api/log?lines=5000',download:'cleaner-log.txt',textContent:'Download',className:'btn'})),pre); loadLog();
  p.append(h('h3',{textContent:'Last runs'}));
  if(!runs.length)p.append(h('p',{className:'sub',textContent:'No automatic runs yet.'}));
- runs.forEach(r=>p.append(h('div',{className:'opt'},h('div',{},h('b',{textContent:r.when+', '+r.how}),h('small',{textContent:r.moved+' moved to Junk, '+r.deleted+' deleted. '+r.note})))))}
+ runs.forEach(r=>p.append(h('div',{className:'opt'},h('div',{},h('b',{textContent:r.when+', '+r.how}),h('small',{textContent:r.moved+' moved to Junk, '+r.deleted+' deleted from Junk. '+r.note})))))}
 function aboutTab(s,p){
  const v=versionInfo||{}, built=[v.build?'Build '+v.build:'',v.deployed?(v.build?'deployed ':'Deployed ')+v.deployed:''].filter(Boolean).join(', ');
  p.append(h('h3',{textContent:'Media Cleaner'}),h('div',{className:'about'},h('p',{},h('b',{textContent:v.number?'Version '+v.number:'Version unknown'})),built?h('p',{className:'sub',textContent:built}):'',

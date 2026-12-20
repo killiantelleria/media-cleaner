@@ -16,8 +16,9 @@ function orgSync(){   // paint the selection, the counts and the locks from spli
   OC.grps.forEach(({list,all})=>{const ok=list.filter(i=>!i.blocked), k=ok.filter(i=>splitSel.has(i.id)).length; all.checked=!!ok.length&&k===ok.length; all.indeterminate=k>0&&k<ok.length; all.disabled=!ok.length||lock});
   if(OC.undo){OC.undo.disabled=readOnly||lock; OC.unote.textContent=splitBusy===PUTTING?PUTTING:OC.unoteText}
   if(!OC.sum)return;
-  OC.sum.replaceChildren(...(splitBusy?[h('b',{textContent:splitBusy})]:[h('b',{textContent:n+' of '+oplural(m,'film','films')}),h('span',{textContent:' selected to move'})]));
-  OC.pick.style.display=m?'':'none'; OC.pick.textContent=n===m?'All '+m+' selected':'Select all '+m; OC.pick.setAttribute('aria-disabled',lock||n===m); OC.clr.setAttribute('aria-disabled',lock||!n);   // aria-disabled, not disabled: a keyboard user keeps focus when the button goes inactive
+  OC.sum.replaceChildren(...(splitBusy?[h('b',{textContent:splitBusy})]:!m?[h('b',{textContent:'No film can be moved yet'}),h('span',{textContent:': see the reason on each'})]:[h('b',{textContent:n+' of '+oplural(m,'film','films')}),h('span',{textContent:' selected to move'})]));
+  OC.go2.style.display=OC.clr.style.display=m?'':'none'; OC.pick.style.display=m?'':'none';   // nothing movable: no buttons that cannot do anything
+  OC.pick.textContent=n===m?'All '+m+' selected':'Select all '+m; OC.pick.setAttribute('aria-disabled',lock||n===m); OC.clr.setAttribute('aria-disabled',lock||!n);   // aria-disabled, not disabled: a keyboard user keeps focus when the button goes inactive
   OC.go2.querySelector('span').textContent=n===1?'Move 1 film into its own folder':'Move '+n+' films into their own folders'; OC.go2.disabled=readOnly||!n||lock}
 async function organiseRun(path,body,busy,verdict){   // POST one call; the busy lock is always released; a reply that is not a clean answer is reported as unconfirmed
   if(oLocked())return; let msg=UNSURE, stay=true, ok=false;
@@ -39,8 +40,11 @@ async function renderOrganise(){
   const p=h('div',{className:'panel org'}), items=splitPlan.items; OC={rows:[],grps:[],movable:items.filter(i=>!i.blocked)};
   if(splitPlan.undo){OC.unoteText=oplural(splitPlan.undo.count,'file','files')+' moved. Undo puts them all back where they were.'; OC.unote=h('small',{textContent:OC.unoteText});
     OC.undo=obtn('undo','Undo the last move',{className:'btn',onclick:putBack}); p.append(h('div',{className:'onote'},h('div',{},h('b',{textContent:'Last move: '+splitPlan.undo.when}),OC.unote),OC.undo))}
-  if(!items.length){p.append(h('div',{className:'empty'},h('b',{textContent:'Every film already has its own folder'}),document.createTextNode('Nothing to organise.')))}
+  const left=Array.isArray(splitPlan.left)?splitPlan.left:[];   // films the last move left alone in a shared folder: the plan does not list them, the page must not say all is done
+  if(!items.length&&left.length){p.append(h('div',{className:'empty'},h('b',{textContent:oplural(left.length,'film is','films are')+' still in a shared folder'}),document.createTextNode(left.slice(0,3).map(x=>x.film+' is the only film left in '+x.folder).join('. ')+(left.length>3?'. And '+(left.length-3)+' more':'')+'. There is nothing to split there: rename the folder to Title (Year) yourself.')))}
+  else if(!items.length){p.append(h('div',{className:'empty'},h('b',{textContent:'Every film already has its own folder'}),document.createTextNode('Nothing to organise.')))}
   else{
+    const nbk=items.filter(i=>i.blocked).length; if(nbk)p.append(h('p',{className:'sub oblk',role:'status',textContent:oplural(nbk,'film','films')+' cannot be moved yet (see the reason on each).'}));
     p.append(h('p',{className:'sub',textContent:oplural(items.length,'film','films')+' in '+oplural(new Set(items.map(i=>i.collection)).size,'folder','folders')+'. Plex: watched marks are kept per file, so check them after (keep "Empty trash" off in Plex until you have).'}));
     const groups=new Map(); items.forEach(i=>{if(!groups.has(i.collection))groups.set(i.collection,[]); groups.get(i.collection).push(i)});
     groups.forEach((list,name)=>{
