@@ -39,6 +39,7 @@ def server_ignores(p, ign, skip=()):   # the real ignore: paths not yet ignored 
         body = r.request.post_data_json; ps = body["paths"]; new = [x for x in ps if x not in ign and x not in skip]; ign.extend(new); S["calls"].append(("/api/ignore", body))
         r.fulfill(status=200, content_type="application/json", body=json.dumps({"done": len(new), "errors": [] if len(new) == len(ps) else ["%d not found" % (len(ps) - len(new))]}))
     p.route("**/api/ignore", h)
+    p.evaluate("load(true)"); p.wait_for_function("n=>ignoredList.length===n", arg=len(ign))   # the page's own list is fresh when the test starts
 def page(b, width=1280, tv=None, **kw):
     p = open_page(b, width, tv=LIB if tv is None else tv, **kw); server_restores(p); server_moves(p); return p
 def tick(p, title): p.locator(".poster:has(.ptitle:text-is('%s')) .pick input" % title).click()
@@ -88,11 +89,11 @@ def t_mcux3_7_ac2(b):   # Undo posts /api/restore with exactly the moved paths; 
     allp = paths_of(LIB, *T(1, 2, 3, 4, 5, 6, 7)); p = moved_page(b); seen = reply(p, "restore", {"done": 0, "errors": [x + ": Junk file is gone" for x in allp]})
     p.click("#banner button:text-is('Undo')"); wait_banner(p, "Junk file is gone"); assert "Undo" in btns(p) and "Put back" not in banner_text(p), btns(p)
     assert len(seen) == 1 and len(seen[0]["paths"]) == 21
-    p.unroute("**/api/restore"); p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 21 files"); assert btns(p) == ["Close this message"] and not p.errors
+    p.unroute("**/api/restore"); server_restores(p); p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 21 files"); assert btns(p) == ["Close this message"] and not p.errors
     # one file of the 21 cannot be put back: 20 are back, Undo stays for the one left and names the error
     p = moved_page(b); seen = reply(p, "restore", {"done": 20, "errors": [allp[0] + ": Junk file is gone"]})
     p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 20 of 21 files"); assert "Junk file is gone" in banner_text(p) and "Moved 1 file" in banner_text(p) and btns(p)[0] == "Undo", banner_text(p)
-    p.unroute("**/api/restore"); p.click("#banner button:text-is('Undo')"); body = wait_post("/api/restore"); assert body[-1]["paths"] == [allp[0]], body
+    p.unroute("**/api/restore"); server_restores(p); p.click("#banner button:text-is('Undo')"); body = wait_post("/api/restore"); assert body[-1]["paths"] == [allp[0]], body
 
 def t_mcux3_7_ac3(b):   # Keep: "Kept 3 files: they will not show up again", Undo posts /api/unignore {lib, paths}, no View Junk
     p = page(b); kept = reply(p, "ignore", {"done": 3, "errors": []}); tick(p, "T01"); p.click("#bar button:text-is('Keep')"); wait_banner(p, "Kept 3 files")   # the count is the server's done
@@ -217,7 +218,7 @@ def t_mcux3_7_r3_async_knas_wrapper(b):   # the kNAS patchFetch wraps window.fet
         p.wait_for_function("!document.querySelector('#banner .banner')")
         p = moved_page(b); seen = reply(p, "restore", {"done": 0, "errors": ["media/tv/T01/S01/a.txt: Junk file is gone"]})
         p.click("#banner button:text-is('Undo')"); wait_banner(p, "Junk file is gone"); assert btns(p)[0] == "Undo" and len(seen) == 1, (btns(p), seen)   # Undo's own call did not drop its banner
-        p.unroute("**/api/restore"); p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 21 files"); assert btns(p) == ["Close this message"]
+        p.unroute("**/api/restore"); server_restores(p); p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 21 files"); assert btns(p) == ["Close this message"]
         p = moved_page(b); p.evaluate("()=>{const f0=window.fetch; window.fetch=(u,i)=>/api\\/restore/.test(u)?new Promise(res=>{window.__go=()=>res(f0(u,i))}):f0(u,i)}")
         p.click("#banner button:text-is('Undo')"); assert p.get_attribute("#banner button.primary", "aria-busy") == "true" and p.locator("#banner button.primary").is_disabled()   # double click: one POST
         p.locator("#banner button.primary").dblclick(force=True); p.evaluate("window.__go()"); wait_banner(p, "Put back 21 files"); assert len(posted("/api/restore")) == 1, posted("/api/restore")

@@ -4,7 +4,7 @@
    Replacement: every POST to quarantine, restore, delete, ignore, unignore, join, run, split or split-undo drops the banner. The actions in actions.js drop it explicitly;
    one fetch hook covers the calls made from other files (Organise, Settings). The hook is installed at the first paint, after boot.js ran KNAS.patchFetch, so it is the outermost wrapper
    and sees every call before any awaited step of the kNAS wrapper. The banner's own Undo call is marked by the header X-Mc-Undo and skipped by identity, never by timing. */
-const UB={s:null,busy:null,shown:''}, UKEY='mc-undo', UCALLS=/(?:^|\/)api\/(?:quarantine|restore|delete|ignore|unignore|join|run|split|split-undo)(?:[?#]|$)/;
+const UB={s:null,busy:null,shown:'',tok:0,busyId:0}, UKEY='mc-undo', UCALLS=/(?:^|\/)api\/(?:quarantine|restore|delete|ignore|unignore|join|run|split|split-undo)(?:[?#]|$)/;
 let ubHooked=false, ubChecked=false;   // ubHooked: the fetch hook is installed; ubChecked: the stored banner was read once
 const UI_={undo:'<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',busy:'<path d="M21 12a9 9 0 1 1-6.2-8.55"/>',warn:'<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/>'};
 const usvg=k=>'<svg viewBox="0 0 24 24" aria-hidden="true">'+UI_[k]+'</svg>';
@@ -22,21 +22,29 @@ function ubLoad(){   // the banner of this tab session, cut down to the paths th
  else if(s.kind==='keep'){const k=ignoredList.filter(i=>want.has(i.path)).map(i=>i.path); s={...s,paths:k,files:k.length,asked:k.length}}
  else return null;
  s.err=s.uerr=''; return s.paths.length?s:null}
-function bannerShow(s){UB.s=s; UB.busy=null; ubSave(); renderBanner()}
-function bannerBusy(text){UB.busy=text; renderBanner()}
-function bannerDrop(){UB.s=null; ubSave(); renderBanner()}
+function bannerShow(s){UB.s=s; UB.busy=null; UB.tok++; ubSave(); renderBanner()}   // UB.tok counts every change of the banner: a slow follow-up (refresh after a move) shows its result only if the count is still the one it started with
+function bannerBusy(text){UB.busy=text; UB.busyId++; renderBanner(); return UB.busyId}   // returns the id of this busy line
+function bannerIdle(id){if(UB.busyId===id&&UB.busy)bannerBusy(null)}   // clear the busy line only if it is still the caller's own
+function bannerDrop(){UB.s=null; UB.tok++; ubSave(); renderBanner()}
 async function bannerUndo(e){
  const s=UB.s, btn=e&&e.currentTarget; if(!s||UB.undoing)return; UB.undoing=true; if(btn){btn.disabled=true; btn.setAttribute('aria-busy','true')}   // one click, one POST
  const keep=s.kind==='keep', want=new Set(s.paths); let r;
  try{r=await (await fetch('api/'+(keep?'unignore':'restore'),{method:'POST',headers:{'X-Cleaner':'1','X-Mc-Undo':'1','Content-Type':'application/json'},body:JSON.stringify(keep?{lib:s.lib,paths:s.paths}:{paths:s.paths})})).json()}
  catch(err){UB.undoing=false; if(UB.s===s)bannerShow({...s,uerr:'That did not work: '+err.message}); return}
  UB.undoing=false; if(UB.s!==s)return;   // another action replaced the banner while this call ran
- const errs=r.errors||[], done=Number(r.done)||0; if(!done)return bannerShow({...s,uerr:errs[0]||'Nothing was put back'});
- if(keep)bannerShow({kind:'put',was:'keep',files:done,note:errs[0]||''});   // unignore errors carry no paths ("3 not found"): the count is the server's done
- else{const bad=failedOf(want,errs), left=s.paths.filter(p=>bad.has(p)), ok=s.paths.length-left.length; mutate(f=>!(f.junked&&want.has(f.path)&&!bad.has(f.path)));
-  if(!left.length)bannerShow({kind:'put',was:'move',files:ok,note:errs[0]||''});
-  else{const rest=new Set(left), j=files.filter(f=>f.junked&&rest.has(f.path)); bannerShow({...s,paths:left,files:left.length,asked:left.length,size:total(j),titles:new Set(j.map(f=>f.group)).size,uerr:'Put back '+ok+' of '+s.paths.length+' files. '+errs[0]})}}
- render(); load(true)}
+ const errs=r.errors||[], done=Number(r.done)||0, msg=errs[0]||r.error||''; if(!done)return bannerShow({...s,uerr:msg||'Nothing was put back'});
+ if(keep)return bannerShow({kind:'put',was:'keep',files:done,note:msg});   // unignore errors carry no paths ("3 not found"): the count is the server's done
+ const bad=failedOf(want,errs), tok=UB.tok;
+ if(done===s.paths.length-bad.size){   // the errors account for every file that was not put back
+  const left=s.paths.filter(p=>bad.has(p)); mutate(f=>!(f.junked&&want.has(f.path)&&!bad.has(f.path)));
+  if(!left.length)bannerShow({kind:'put',was:'move',files:done,note:msg});
+  else{const rest=new Set(left), j=files.filter(f=>f.junked&&rest.has(f.path)); bannerShow({...s,paths:left,files:left.length,asked:left.length,size:total(j),titles:new Set(j.map(f=>f.group)).size,uerr:'Put back '+done+' of '+s.paths.length+' files. '+msg})}
+  render(); load(true); return}
+ render(); try{await load(true)}catch(err){}   // the failed files are unknown (errors are capped, some carry no path): Junk after a refresh says what is still there
+ if(UB.tok!==tok)return;
+ const inJunk=new Set(files.filter(f=>f.junked).map(f=>f.path)), left=s.paths.filter(p=>inJunk.has(p));
+ if(!left.length)return bannerShow({kind:'put',was:'move',files:done,note:msg});
+ const j=files.filter(f=>f.junked&&left.includes(f.path)); bannerShow({...s,paths:left,files:left.length,asked:left.length,size:total(j),titles:new Set(j.map(f=>f.group)).size,uerr:'Put back '+done+' of '+s.paths.length+' files. '+msg})}
 function renderBanner(){
  const el=$('banner'); if(!LIBS.includes(tab)){el.replaceChildren(); UB.shown=''; return}
  if(!ubHooked)ubHook();   // first paint: boot.js has run KNAS.patchFetch by now

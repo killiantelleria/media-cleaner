@@ -57,6 +57,11 @@ Conductor: merge lane/MCUX3-7 into batch/MC-UX-3 and run the full suite on the m
   GREEN: same full run
 - Note: tests for Keep and Move now mock the server reply (done = count) because the fake answers done:1 to everything.
 
+## Fix round 2 (re-review of 5016475)
+- F1 Keep Undo covers only requested ∩ now-ignored − before-ignored when done<requested; F2 failing refresh: toast, no stuck busy; F3 move Undo count from done, unknown failures resolved from Junk; F4 token guards stale follow-ups (UB.tok, busy ids); F6 toast r.error:
+  RED: python scratch/run.py test_ui_banner -> exit 1: r2_keep_replies (full 3-path Undo), f1_keep_already_ignored, f2_refresh_fails, f3_undo_count_from_server TimeoutError, f4_newer_banner_wins (stale banner), f6_error_field ("Nothing was moved")
+  GREEN: python tests/test_ui.py -> exit 0 (82 ok); python tests/test_app.py -> exit 0
+
 ## Cleanup owed
 - C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCUX3-7 (scratch: run script, screenshots, logs)
 - no servers left running
