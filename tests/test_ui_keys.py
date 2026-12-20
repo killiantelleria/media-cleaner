@@ -75,7 +75,7 @@ def t_mcux3_4_ac2_review_and_redraw(b):   # arrows reach a Review card (its pill
     p.keyboard.press("ArrowRight"); assert on_card(p, "T02")
     p.evaluate("redrawNow()"); assert on_card(p, "T02"), focused(p)   # the grid was rebuilt: the focus is back on the same title
     p.keyboard.press("ArrowRight"); assert on_card(p, "T03")
-    p.evaluate("document.activeElement.blur()"); p.evaluate("redrawNow()"); assert not in_grid(p)   # focus that was elsewhere is not pulled into the grid
+    p.evaluate("document.activeElement.blur()"); p.wait_for_timeout(50); p.evaluate("redrawNow()"); assert not in_grid(p)   # focus that was elsewhere is not pulled into the grid
 
 def t_mcux3_4_ac3(b):   # Space toggles; Shift+Arrow extends; Shift+Space applies the anchor state to anchor..focus
     p = page(b, 1280, safe_titles(8)); ctl(p, 1).focus()
