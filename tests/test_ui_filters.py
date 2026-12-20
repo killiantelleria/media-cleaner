@@ -40,7 +40,7 @@ def t_mcux3_6_ac1(b):   # Filters opens a dialog with the categories in view and
     open_filters(p)
     d = dialog(p); assert d.get_attribute("aria-modal") == "true" and d.get_attribute("aria-label") == "Filters"
     assert focus_in(p, "#popover [role=dialog]"), "focus moves into the dialog"
-    assert p.evaluate("document.activeElement.tagName") == "BUTTON" and p.evaluate("document.activeElement.textContent") == "All", "on its first control (the Show choice that is on)"
+    assert p.evaluate("document.activeElement.tagName") == "BUTTON" and p.evaluate("document.activeElement.textContent") == "All", "focus starts on the active Show choice (a deliberate choice over the literal first control, Reset: better dialog practice)"
     counts = {"Junk files": 6, "Loose images": 1, "Duplicates": 2, "Multi-part films": 2, "Extras": 2, "Other files": 1}
     labels = p.eval_on_selector_all("#popover .prow .k", "e=>e.map(x=>x.textContent)")
     assert labels == list(counts), labels   # in the CATS order, only the categories present in view (no Samples, no Empty folders)
@@ -163,3 +163,42 @@ def t_mcux3_6_ac5(b):   # a phone: the popover is a bottom sheet, every control 
         sbtn(p).click(); hs = p.eval_on_selector_all("#filters [role=option]", "e=>e.map(x=>Math.round(x.getBoundingClientRect().height))"); assert hs and min(hs) >= 44, hs
         assert no_h_scroll(p) and p.evaluate("(()=>{const r=document.querySelector('#filters [role=listbox]').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth})()"), "the sort menu stays on screen"
         assert not p.errors, p.errors
+
+def t_mcux3_6_risk_follows_settings(b):   # a category the owner turns safe or risky in Settings changes its row style on the next paint
+    p = open_page(b, 1280, tv=LIB); open_filters(p)
+    assert "choose" in row(p, "Extras").get_attribute("class")
+    p.keyboard.press("Escape"); p.evaluate("CATS.extra[1]=1; render()"); open_filters(p)
+    assert "choose" not in row(p, "Extras").get_attribute("class") and "Safe junk" in row(p, "Extras").inner_text(), row(p, "Extras").inner_text()
+    p.keyboard.press("Escape"); p.evaluate("CATS.junk[1]=0; render()"); open_filters(p)
+    assert "choose" in row(p, "Junk files").get_attribute("class") and "You choose" in row(p, "Junk files").inner_text()
+    assert not p.errors, p.errors
+
+def t_mcux3_6_hidden_picks(b):   # a pick outside the search stays when a kind is ticked and unticked in the narrowed view
+    p = open_page(b, 1280, tv=LIB); alpha_junk = paths(ALPHA, lambda f: f["cat"] == "junk")
+    p.click(".poster:has(.ptitle:text-is('Alpha')) .pick input")
+    p.fill("#q", "bet"); open_filters(p)
+    row(p, "Junk files").click(); assert picked(p) == sorted(paths(BETA) + paths(ALPHA, lambda f: f["cat"] in ("junk", "image"))), picked(p)
+    row(p, "Junk files").click()
+    assert picked(p) == paths(ALPHA, lambda f: f["cat"] in ("junk", "image")) and set(alpha_junk) <= set(picked(p)), "Alpha's pick survives"
+    assert not p.errors, p.errors
+
+def t_mcux3_6_order_numeric_and_ties(b):   # Season 2 before Season 10; equal sizes fall back to the name in every sort
+    tv = [tvf(n, "S01/x.nfo", 5 * MB, "junk") for n in ("Show 10", "Show 2", "Show 1")] + [tvf("Zulu", "S01/y.nfo", 5 * MB, "junk"), tvf("Alpha2", "S01/y.nfo", 5 * MB, "junk")]
+    p = open_page(b, 1280, tv=tv)
+    want = ["Alpha2", "Show 1", "Show 2", "Show 10", "Zulu"]
+    assert order(p) == want, order(p)   # all five tie on safe size: by name, numerically
+    sort_to(p, "Largest first"); assert order(p) == want, order(p)
+    sort_to(p, "Name A to Z"); assert order(p) == want, order(p)
+
+def t_mcux3_6_scroll_follows_button(b):   # the popover stays under the Filters button when the page scrolls
+    tv = [tvf("T%02d" % i, "S01/x.nfo", MB, "junk") for i in range(1, 41)]
+    p = open_page(b, 1280, tv=tv); open_filters(p)
+    gap = lambda: p.evaluate("(()=>{const a=document.querySelector('#filters button[aria-haspopup=dialog]').getBoundingClientRect(),d=document.querySelector('#popover .pop').getBoundingClientRect();return Math.round(d.top-a.bottom)})()")
+    assert gap() == 8, gap()
+    p.evaluate("window.scrollTo(0, 60)"); p.wait_for_function("scrollY>0"); p.wait_for_timeout(150)
+    assert popover_open(p) and gap() == 8, gap()
+
+def t_mcux3_6_popover_keeps_siblings(b):   # filters.js adds its nodes to #popover and leaves what other files put there
+    p = open_page(b, 1280, tv=LIB)
+    p.evaluate("document.getElementById('popover').append(Object.assign(document.createElement('i'),{id:'other'}))"); open_filters(p); p.keyboard.press("Escape")
+    assert p.locator("#popover #other").count() == 1
