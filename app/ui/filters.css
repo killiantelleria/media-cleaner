@@ -1,0 +1,7 @@
+/* filters.css: the category chips. */
+.filters{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 20px}
+.filter{display:inline-flex;gap:8px;align-items:center;height:32px;padding:0 10px;border-radius:var(--r2);border:1px solid var(--line);background:var(--surface);color:var(--muted)}
+.filter b{color:var(--ink);font-weight:600}.filter.on{background:var(--sunken);border-color:var(--subtle);color:var(--ink)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--positive);flex:none}.dot.check{background:var(--warning)}
+@media(pointer:coarse){.filter{min-height:44px}}
+@media(max-width:760px){.filters{flex-wrap:nowrap;overflow-x:auto;margin:0 -14px 16px;padding:0 14px}.filter{flex:none}.filter{min-height:44px}}

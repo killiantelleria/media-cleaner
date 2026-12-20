@@ -1,0 +1,28 @@
+/* Media Cleaner page, in the kNAS house look (wireframe 9a): colours only through the kNAS tokens (/_knas/tokens.css),
+   light and dark follow the kNAS theme, one accent, flat posters, the kNAS bar on top (/_knas/kbar.css). */
+*{box-sizing:border-box;margin:0}
+html{background:var(--canvas);color-scheme:light}html[data-theme="dark"]{color-scheme:dark}
+body{background:var(--canvas);color:var(--ink);font:400 14px/1.45 var(--font);min-height:100dvh;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit}button{cursor:pointer;border:0;background:none}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r1)}
+svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+input[type=checkbox]{-webkit-appearance:none;appearance:none;flex:none;width:22px;height:22px;margin:0;border:1.5px solid var(--subtle);border-radius:var(--r1);background:var(--surface) center/16px no-repeat;cursor:pointer;transition:background-color .12s,border-color .12s}
+input[type=checkbox]:checked,input[type=checkbox]:indeterminate{background-color:var(--accent);border-color:var(--accent)}
+input[type=checkbox]:checked{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7.5'/%3E%3C/svg%3E")}
+input[type=checkbox]:indeterminate{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 12h12'/%3E%3C/svg%3E")}
+input[type=checkbox]:disabled{opacity:.35;cursor:default}label{-webkit-tap-highlight-color:transparent}
+.credit{margin-top:24px;font-size:11px;color:var(--subtle)}
+pre{font-family:var(--mono)!important;background:var(--sunken)!important;color:var(--ink)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:36px;padding:0 14px;border-radius:var(--r2);font-weight:500;border:1px solid var(--line);background:var(--surface);color:var(--ink);white-space:nowrap;text-decoration:none}
+.btn:hover:not(:disabled){background:var(--sunken)}.btn:active:not(:disabled){transform:translateY(1px)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}.btn.primary:hover:not(:disabled){background:var(--accent-hover);border-color:var(--accent-hover)}
+.btn.danger{color:var(--negative)}
+.modal{position:fixed;inset:0;z-index:8;display:none;place-items:start center;padding:min(14vh,120px) 16px 16px;background:var(--scrim)}.modal.show{display:grid}
+.box{width:min(520px,100%);background:var(--surface);border:1px solid var(--line);border-radius:var(--r3);padding:20px;box-shadow:var(--overlay-shadow)}
+.box h2{font-size:16px;font-weight:600}.box p{color:var(--muted);margin:8px 0 16px}.box input{width:100%;height:38px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r2);padding:0 10px;margin-bottom:14px;outline:0}.box input:focus{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.actions{display:flex;gap:8px;justify-content:flex-end}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--barh,64px) + 20px);z-index:7;display:none;gap:14px;align-items:center;background:var(--ink);color:var(--surface);border-radius:var(--r3);padding:10px 14px;box-shadow:var(--overlay-shadow)}.toast.show{display:flex}.toast button{color:var(--surface);font-weight:600;text-decoration:underline}
+.empty{border:1px dashed var(--line);border-radius:var(--r3);padding:48px 20px;text-align:center;color:var(--muted)}.empty b{display:block;color:var(--ink);font-size:16px;font-weight:600;margin-bottom:4px}
+@media(pointer:coarse){.btn{min-height:44px}.box input{font-size:16px}.box input{min-height:44px}}
+@media(max-width:760px){.btn{min-height:44px}.toast{left:12px;right:12px;transform:none;justify-content:space-between}.actions .btn{min-height:44px;flex:1}.box{padding:18px}.modal{place-items:end stretch;padding:0}.box{border-radius:var(--r3) var(--r3) 0 0}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}

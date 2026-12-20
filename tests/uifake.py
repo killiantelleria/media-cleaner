@@ -56,7 +56,6 @@ class Fake(BaseHTTPRequestHandler):
         files = {"/": ("ui.html", "text/html"), "/logo.svg": ("logo.svg", "image/svg+xml")}
         m = re.match(r"^/ui/([a-z]+)\.(js|css)$", p)   # the same allow-list as app.py: /ui/<name>.js|css, lower-case names only
         if m and os.path.isfile(os.path.join(APP, "ui", m.group(1) + "." + m.group(2))): files[p] = ("ui/" + m.group(1) + "." + m.group(2), "text/css" if m.group(2) == "css" else "text/javascript")
-        if p in ("/ui.css", "/ui.js") and os.path.isfile(os.path.join(APP, p[1:])): files[p] = (p[1:], "text/css" if p.endswith(".css") else "text/javascript")   # 1.1.1 layout
         if p in files:
             with open(os.path.join(APP, files[p][0]), "rb") as f: return self.send(f.read(), files[p][1])
         if p == "/_knas/knas.js": return self.send(KNAS_JS, "text/javascript")
