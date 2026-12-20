@@ -54,7 +54,7 @@ class Fake(BaseHTTPRequestHandler):
     def do_GET(self):
         p = self.path.split("?")[0]; S["gets"].append(p)
         files = {"/": ("ui.html", "text/html"), "/logo.svg": ("logo.svg", "image/svg+xml")}
-        m = re.match(r"^/ui/([a-z]+)\.(js|css)$", p)   # the same allow-list as app.py: /ui/<name>.js|css, lower-case names only
+        m = re.fullmatch(r"/ui/([a-z]+)\.(js|css)", p)   # the same allow-list as app.py: /ui/<name>.js|css, lower-case names only
         if m and os.path.isfile(os.path.join(APP, "ui", m.group(1) + "." + m.group(2))): files[p] = ("ui/" + m.group(1) + "." + m.group(2), "text/css" if m.group(2) == "css" else "text/javascript")
         if p in files:
             with open(os.path.join(APP, files[p][0]), "rb") as f: return self.send(f.read(), files[p][1])

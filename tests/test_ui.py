@@ -8,13 +8,14 @@ HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); UI 
 import uifake
 from uifake import Fake, PORT, ThreadingHTTPServer, sync_playwright
 PREFIXES = ("t_ac", "t_fix", "t_r3", "t_mcux3")
-ASSERTS_1_1_1 = 102   # assert statements in the 1.1.1 tests/test_ui.py (a6d8dfe): the split suite may not have fewer
+ASSERTS_1_1_1 = 102   # assert statements in the 1.1.1 tests/test_ui.py (git show a6d8dfe:tests/test_ui.py, counted as below)
+MOVED = ["test_ui_menu.py", "test_ui_library.py", "test_ui_requests.py", "test_ui_settings.py", "test_ui_organise.py"]   # where the 1.1.1 tests live now
 TESTS_1_1_1 = ["t_ac1", "t_ac2", "t_ac3", "t_ac4", "t_ac5", "t_ac6", "t_ac7", "t_ac8", "t_fix_time", "t_fix_messages", "t_fix_preview", "t_fix_requests",
                "t_fix_slow_retry", "t_fix_save_pending", "t_r3_feedback", "t_r3_errorbox", "t_r3_total", "t_r3_menu"]   # every one must still run
 
 def count_asserts():
     n = 0
-    for path in [os.path.join(HERE, "uifake.py"), *glob.glob(os.path.join(HERE, "test_ui*.py"))]:
+    for path in [os.path.join(HERE, n) for n in MOVED]:   # only the moved 1.1.1 tests: new tests cannot make up for a lost assert
         with open(path, encoding="utf-8") as f:
             n += sum(1 for t in tokenize.generate_tokens(io.StringIO(f.read()).readline) if t.type == tokenize.NAME and t.string == "assert")
     return n
@@ -36,7 +37,7 @@ def tests():
 
 def main():
     failed = []
-    n = count_asserts(); print("asserts: %d (1.1.1: %d)" % (n, ASSERTS_1_1_1))
+    n = count_asserts(); print("asserts in the moved 1.1.1 tests: %d (1.1.1: %d)" % (n, ASSERTS_1_1_1))
     if n < ASSERTS_1_1_1: failed.append("assert-count")
     w = picked_writers(); print("picked written outside select.js:", w or "nowhere")
     if w: failed.append("picked-writers")
