@@ -235,7 +235,7 @@ for bad in ("ui/../app.py", "ui/x.py", "ui/Core.js", "ui/nope.js", "ui.js", "ui.
     assert get(bad)[0] == 404 and get(bad, user=None)[0] == 401, bad
 # MCUX3-1 AC-3, the move test: every non-blank line of the 1.1.1 ui.js and ui.css is in app/ui/* exactly as often as before (short
 # lines such as "}" at least as often), except the lines listed here as edited; SKIP when git or the 1.1.1 commit is not there
-MOVE_EDITED = {"ui.js": [29, 53, 58, 59, 60, 62, 69, 81, 84, 140, 149, 152, 258, 262, 322, 323, 332], "ui.css": list(range(90, 104))}
+MOVE_EDITED = {"ui.js": [29, 53, 58, 59, 60, 62, 69, 81, 84, 140, 149, 152, 258, 262, 322, 323, 332], "ui.css": list(range(90, 105))}
 import subprocess, collections
 try:
     old = {n: subprocess.run(["git", "-C", os.path.dirname(UIDIR), "show", "a6d8dfe:app/" + n], capture_output=True, check=True).stdout.decode("utf-8").split("\n") for n in MOVE_EDITED}
@@ -247,7 +247,7 @@ if old:
     want = collections.Counter(l for n, lines in old.items() for i, l in enumerate(lines, 1) if l.strip() and i not in MOVE_EDITED[n])
     lost = [l[:80] for l, k in want.items() if (new[l] < k if len(l.strip()) <= 3 else new[l] != k)]
     assert not lost, ("moved lines missing or doubled", lost[:5])
-    kept = [n + ":%d" % i for n, lines in old.items() for i in MOVE_EDITED[n] if new[lines[i - 1]]]
+    kept = [n + ":%d" % i for n, lines in old.items() for i in MOVE_EDITED[n] if len(lines[i - 1].strip()) > 3 and new[lines[i - 1]]]
     assert not kept, ("listed as edited but still there verbatim", kept)
     print("move test: %d lines moved verbatim, %d listed as edited, %d new or edited lines in app/ui/*" % (sum(want.values()), sum(len(v) for v in MOVE_EDITED.values()), sum((new - want).values())))
 app.TRUSTED_GATE = {"10.9.9.9"}                       # a forged Remote-User from any other address is refused

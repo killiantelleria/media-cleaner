@@ -6,15 +6,18 @@ Release R0 (1.1.2, no visible change): move the 1.1.1 page code verbatim into ap
 add the seams for later lanes, split tests/test_ui.py by page. Done-check: `python tests/test_app.py && python tests/test_ui.py`.
 
 ## Done
+- Red tests (d79d4ba), the split (f309b3d), the /ui route (this commit)
 - Test restructure: tests/uifake.py (fake server, helpers, goto()), tests/test_ui.py is the runner, tests moved to test_ui_menu/library/requests/settings/organise.py
 
 ## In progress
-- Red tests committed; next: the split (app/ui/*, ui.html) and the /ui route
+- Evidence run (real app, screenshots before/after) and the report
 
 ## Next step
-Write tests/test_app.py route + move tests and tests/test_ui_split.py (AC-4, AC-5), commit them red.
+Run scratch-MCUX3-1/shots.py on the worktree into after/, compare with before/ (pixels, computed styles, DOM), report.
 
 ## Files touched
+- app/ui/*.js (14), app/ui/*.css (9): moved code + seams; app/ui.js, app/ui.css deleted; app/ui.html: links, scripts, #banner #strip #popover; app/VERSION 1.1.2
+- app/app.py: GET /ui/<name>.js|css replaces /ui.js, /ui.css; tests/test_app.py: route tests, move test, VERSION 1.1.2; tests/test_ui_prefactor.py (AC-4, AC-5)
 - tests/uifake.py (new), tests/test_ui.py (runner), tests/test_ui_{menu,library,requests,settings,organise}.py (moved tests)
 - Must not touch: README.md, CHANGELOG.md, Dockerfile, docker-compose.yml, docs/
 
@@ -29,13 +32,21 @@ Write tests/test_app.py route + move tests and tests/test_ui_split.py (AC-4, AC-
 
 - AC-1 /ui/<name>.js|css served (200 + type + no-store + nosniff + gzip), traversal / unknown / upper-case / old /ui.js 404, 401 without the gate
   RED: python tests/test_app.py -> exit 1: FileNotFoundError: ... app\\ui (ui_files = sorted(os.listdir(UIDIR)), test_app.py:226)
+  RED (after the split, before the route): python tests/test_app.py -> exit 1: AssertionError: ('actions.js', 404, 'text/plain; charset=utf-8')
+  GREEN: python tests/test_app.py -> exit 0: ALL TESTS PASSED
 - AC-3 move test (every 1.1.1 ui.js / ui.css line in app/ui/*, 31 listed edited lines)
   RED: python tests/test_app.py -> exit 1: (same run: app/ui does not exist yet)
+  GREEN: python tests/test_app.py -> exit 0: "move test: 404 lines moved verbatim, 32 listed as edited, 67 new or edited lines in app/ui/*"
+  (the edited list gained ui.css:104, the closing brace of the split media block, after the first green attempt said ['}'] missing)
+  Sensitivity: one trailing space added to app/ui/settings.js line 5 -> exit 1 "moved lines missing or doubled"; PATH without git -> "SKIP: move test", exit 0
 - AC-4 load order, empty #banner #strip #popover, TV DOM identical to the 1.1.1 snapshot at 1280 and 390
   RED: python tests/test_ui.py -> exit 1: FAIL t_mcux3_1_ac4 - AssertionError (script[src] list != SCRIPTS)
+  GREEN: python tests/test_ui.py -> exit 0: ok t_mcux3_1_ac4
 - AC-5 PAGES, SEL, viewGroups, posterCard, renderBanner, renderStrip; picked written only in select.js
   RED: python tests/test_ui.py -> exit 1: FAIL t_mcux3_1_ac5 - ReferenceError: PAGES is not defined; picked-writers: app/ui/select.js is missing
+  GREEN: python tests/test_ui.py -> exit 0: ok t_mcux3_1_ac5; "picked written outside select.js: nowhere"
 - AC-6 no console error, no api/clienterror post over the whole UI run (check added to the runner; 0 and 0 on 1.1.1)
+  GREEN: python tests/test_ui.py -> exit 0: "console errors: 0, api/clienterror posts: 0", ALL UI TESTS PASSED
 
 ## Cleanup owed
 - C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCUX3-1 (scratch scripts and screenshots)
