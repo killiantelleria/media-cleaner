@@ -2,6 +2,11 @@
 
 All notable changes to this project are listed here, in the style of [Keep a Changelog](https://keepachangelog.com).
 
+## [1.2.1] - 2026-12-21
+
+### Changed
+- The Collapse menu button moved to the top of the left menu as a small icon, so it no longer looks like a page.
+
 ## [1.2.0] - 2026-12-20
 
 ### Added

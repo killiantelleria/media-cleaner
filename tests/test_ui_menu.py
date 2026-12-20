@@ -74,14 +74,14 @@ def t_mcux3_2_ac2(b):   # the 72 px rail: remembered, labelled for assistive tec
     p = open_page(b, 1280); assert abs(box(p, "#nav")["width"] - 248) <= 1 and menu_w(p) == "248px", (box(p, "#nav"), menu_w(p))
     btn = p.get_by_role("button", name="Collapse menu"); assert btn.is_visible() and btn.get_attribute("aria-pressed") == "false"; btn.click(); p.wait_for_timeout(250)
     assert abs(box(p, "#nav")["width"] - 72) <= 1 and menu_w(p) == "72px", (box(p, "#nav"), menu_w(p))
-    assert p.evaluate("localStorage.getItem('mc-menu')") == "rail" and p.get_by_role("button", name="Collapse menu").get_attribute("aria-pressed") == "true"
+    assert p.evaluate("localStorage.getItem('mc-menu')") == "rail" and p.get_by_role("button", name="Expand menu").get_attribute("aria-pressed") == "true"   # MCUX121: the name follows the state
     assert p.evaluate("[...document.querySelectorAll('#nav .nav')].every(e=>e.querySelector('span').getClientRects().length===0)"), "labels hidden in the rail"
     got = p.eval_on_selector_all("#nav .nav", "els=>els.map(e=>[e.getAttribute('aria-label')||'',e.title])"); assert len(got) == 6 and all(a and t for a, t in got), got
     assert [a.split(",")[0] for a, t in got] == LABELS and [t for a, t in got] == LABELS, got
     assert p.locator("#nav small.badge").is_visible() and p.locator("#nav small:not(.badge)").first.is_visible() is False, "counts fold away, the badge stays"
     m = box(p, "main"); assert m["x"] <= 73 and m["width"] >= 1280 - 73 - 1, m   # the page grows into the room
     p.reload(); p.wait_for_selector(".poster"); assert abs(box(p, "#nav")["width"] - 72) <= 1 and menu_w(p) == "72px", "the rail survives a reload"
-    p.get_by_role("button", name="Collapse menu").click(); p.wait_for_timeout(250); assert abs(box(p, "#nav")["width"] - 248) <= 1 and menu_w(p) == "248px"
+    p.get_by_role("button", name="Expand menu").click(); p.wait_for_timeout(250); assert abs(box(p, "#nav")["width"] - 248) <= 1 and menu_w(p) == "248px"   # MCUX121: in the rail it is Expand menu
     assert p.evaluate("localStorage.getItem('mc-menu')") != "rail"; p.reload(); p.wait_for_selector(".poster"); assert abs(box(p, "#nav")["width"] - 248) <= 1
     p.get_by_role("button", name="Collapse menu").click(); p.keyboard.press("Tab"); p.click("#nav .nav:has-text('Junk')"); assert abs(box(p, "#nav")["width"] - 72) <= 1, "choosing a page keeps the rail"
     q = open_page(b, 390); assert not q.get_by_role("button", name="Collapse menu").is_visible() and menu_w(q) == "0px", (menu_w(q))
@@ -159,7 +159,7 @@ def t_mcux3_2_ac7(b):   # robustness: storage blocked, reduced motion, the bar h
     ctx = b.new_context(viewport={"width": 1280, "height": 900}); ctx.add_init_script("Object.defineProperty(window,'localStorage',{get(){throw new Error('blocked')}})")
     S.clear(); S.update(fresh()); p = ctx.new_page(); errs = []; p.on("pageerror", lambda e: errs.append(str(e))); p.goto(BASE); p.wait_for_selector(".poster")
     assert abs(box(p, "#nav")["width"] - 248) <= 1; p.get_by_role("button", name="Collapse menu").click(); assert abs(box(p, "#nav")["width"] - 72) <= 1 and menu_w(p) == "72px", "the rail works without storage"
-    p.get_by_role("button", name="Collapse menu").click(); assert abs(box(p, "#nav")["width"] - 248) <= 1 and not errs, errs
+    p.get_by_role("button", name="Expand menu").click(); assert abs(box(p, "#nav")["width"] - 248) <= 1 and not errs, errs   # MCUX121: Expand menu in the rail
     ctx.close()
     ctx = b.new_context(viewport={"width": 390, "height": 844}, reduced_motion="reduce"); S.clear(); S.update(fresh()); p = ctx.new_page(); p.goto(BASE); p.wait_for_selector(".poster")
     d = p.evaluate("[getComputedStyle(document.getElementById('nav')).transitionDuration,getComputedStyle(document.getElementById('navscrim')).transitionDuration]"); assert d == ["0s", "0s"], d
