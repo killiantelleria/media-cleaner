@@ -37,9 +37,9 @@ def t_mcux3_8_unknown_and_card(b):   # no stamp: no badge, last, then by name; t
     p = junk_page(b, junk)
     assert titles(p) == ["Film One", "Late Show", "Abe Show", "Zed Show"], titles(p)   # Film One has a file from 5 days ago (9 d left), Late Show 1 day ago (13 d)
     assert badges(p) == ["9 d", "13 d", "", ""], badges(p)
-    meta = p.eval_on_selector_all("#content .poster .pmeta", "els=>els.map(e=>e.textContent.replace(/\\s+/g,' ').trim())")
+    meta = p.eval_on_selector_all("#content .poster .pmeta", "els=>els.map(e=>e.innerText.replace(/\\s+/g,' ').trim())")
     assert meta == ["Movie · 902 MB", "TV · 4 MB", "TV · 4 MB", "TV · 4 MB"], meta
-    assert p.locator("#content .poster .rmark").count() == 0 and p.locator("#content .poster .timer").count() == 2
+    assert p.eval_on_selector_all("#content .poster .rmark, #content .poster .pdot", "els=>els.filter(e=>e.offsetParent).length") == 0 and p.locator("#content .poster .timer").count() == 2, "no shield or green dot on Junk"
 
 def t_mcux3_8_ac3(b):   # the band: count of titles with 3 days or less, "Select them" picks every file of those titles, absent when none
     junk = title("Old Show", 12, n=3) + title("Mid Show", 11) + title("New Show", 2)
@@ -76,7 +76,7 @@ def t_mcux3_8_drawer_date(b):   # the drawer says "Moved to Junk on <date>" per 
     junk = title("Old Show", 12) + [jfile("Old Show", "S01/nostamp.nfo", None)]
     p = junk_page(b, junk); p.click(".poster:has(.ptitle:text-is('Old Show')) .open"); p.wait_for_selector("#drawer.show, #drawer.open, #drawer .frow")
     t = p.inner_text("#drawer"); assert t.count("Moved to Junk on " + day(12)) == 2 and t.count("Waiting in Junk") == 1, t
-    assert p.evaluate("files.every(f=>f.junked)"), "every junk file still counts as junked"
+    assert p.evaluate("files.filter(f=>f.id.startsWith('junk:')).every(f=>f.junked)"), "every junk file still counts as junked"
 
 def box(p, sel): return p.eval_on_selector_all(sel, "els=>els.map(e=>{const r=e.getBoundingClientRect();return [Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height)]})")
 def lum(rgb):

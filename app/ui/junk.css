@@ -1,1 +1,9 @@
-/* junk.css: the Junk page (MCUX3-8). Empty in R0. */
+/* junk.css: the Junk page (MCUX3-8, wireframe 5-junk): the days-left badge and the "3 days or less" band. Tokens only; the badge sits on the poster, so it keeps the fixed dark overlay of grid.css. */
+.onjunk .rmark,.onjunk .pdot{display:none}
+.timer svg{width:12px;height:12px;margin-right:4px;stroke-width:2}
+.timer.soon{color:rgb(217 164 65);border-color:rgb(217 164 65/.6)}   /* the warning tone of the kNAS dark theme, as the other marks on a poster */
+.jband{display:flex;gap:14px;align-items:center;border:1px solid rgb(var(--rgb-warning)/.55);background:var(--surface);border-radius:var(--r3);padding:12px 14px;margin:0 0 16px}
+.jband .bi{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;flex:none;background:rgb(var(--rgb-warning)/.12);color:var(--warning)}.jband .bi svg{width:20px;height:20px}
+.jband .bt{flex:1;min-width:0}.jband .bt b{display:block;font-size:14px}.jband .bt span{color:var(--muted);font-size:12px}
+.jband .btn.done{color:var(--accent);border-color:rgb(var(--rgb-accent)/.5);background:var(--accent-soft)}
+@media(max-width:760px){.jband{flex-wrap:wrap}.jband .btn{width:100%;min-height:44px}}

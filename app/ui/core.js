@@ -35,7 +35,7 @@ async function load(silent){
  const d=await (await fetch('api/all')).json(); disk=d.disk; readOnly=d.readOnly; prefs=d.settings; runs=d.runs; nextRun=d.next; ignoredList=d.ignored||[]; plexSet=!!(d.plex&&d.plex.set); conn=d.conn||{}; seerrInfo=d.seerr||{}; versionInfo=d.version||{}; files.length=0;
  Object.keys(prefs.low).forEach(k=>CATS[k][1]=prefs.low[k]?1:0);
  ['tv','movies'].forEach(lib=>{const seen=new Set(); d[lib].forEach(f=>{if(seen.has(f.path))return; seen.add(f.path); files.push({...f,id:f.path,lib,junked:false})})});
- d.junk.forEach(f=>files.push({...f,id:'junk:'+f.path,junked:true}));
+ d.junk.forEach(f=>files.push({...f,id:'junk:'+f.path,junked:f.junked||true}));   // junked: the day the server stamped (a string, read by the drawer and the Junk page), true when it has none
  if(silent){const ids=new Set(files.map(f=>f.id)); SEL.remove([...picked].filter(i=>!ids.has(i)))} else {SEL.reset(); if(tab==='tv'||tab==='movies')pickSafe()}
  render()}
 new ResizeObserver(()=>document.documentElement.style.setProperty('--barh',$('bar').offsetHeight+'px')).observe($('bar'));
