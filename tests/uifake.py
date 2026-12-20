@@ -14,6 +14,7 @@ except ImportError:
     print("SKIP: playwright is not installed (pip install playwright)"); sys.exit(0)
 PORT = int(os.environ.get("UI_TEST_PORT", "8792")); BASE = "http://127.0.0.1:%d/" % PORT
 FAKE_KEY = "FAKEKEY-do-not-render-0001"   # an obvious fake: it must never show up in the page
+LEAK = "()=>[...document.querySelectorAll('input,textarea')].map(e=>e.value+' '+(e.placeholder||'')).join(' ')+' '+document.documentElement.outerHTML"   # page.evaluate(LEAK) text: no key-shaped value may be in it
 CONSOLE_ERRORS, CLIENT_ERRORS = [], []    # collected over the whole run, checked by the runner (no console error, no api/clienterror post)
 
 TOKENS = ":root{--canvas:#f7f7f5;--surface:#fff;--sunken:#efefec;--line:#dcdcd6;--ink:#16181d;--muted:#5b6068;--subtle:#8a8f98;--accent:#4f46e5;--accent-hover:#4338ca;--accent-soft:#eceafd;--on-accent:#fff;--positive:#1a7f4b;--warning:#b45309;--negative:#b42318;--scrim:rgba(0,0,0,.4);--overlay-shadow:0 8px 30px rgba(0,0,0,.2);--r1:4px;--r2:6px;--r3:10px;--font:system-ui,sans-serif;--mono:ui-monospace,monospace}"

@@ -60,7 +60,6 @@ def t_r3_total(b):
 
 # MCUX3-10: the Requests page in the new page shell (wireframe 7). The 1.1.1 tests above are unchanged; these only add the look.
 from test_ui_menu import CONTRAST, theme
-LEAK = "()=>[...document.querySelectorAll('input,textarea')].map(e=>e.value+' '+(e.placeholder||'')).join(' ')+' '+document.documentElement.outerHTML"
 def look(page):   # the shell parts the wireframe draws: bordered rounded cards with a header, and nothing loose beside them
     return page.evaluate("""()=>{const cs=(e,k)=>getComputedStyle(e)[k], cards=[...document.querySelectorAll('#content .panel>.card')];
       return {cards:cards.length, framed:cards.every(c=>cs(c,'borderTopLeftRadius')!=='0px'&&cs(c,'borderTopWidth')==='1px'),
