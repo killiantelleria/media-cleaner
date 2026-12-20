@@ -12,7 +12,7 @@ def titles(*nums): return ["T%02d" % n for n in nums]
 
 def settle(p):   # the poster art arrives in rounds and redraws the grid each time: wait until it is quiet
     p.wait_for_function("busy===0&&queue.length===0"); p.wait_for_timeout(400)
-def page(b, width, lst, **kw): p = open_page(b, width, tv=lst, **kw); settle(p); return p
+def page(b, width, lst, **kw): p = open_page(b, width, tv=lst, **kw); p.evaluate("fSort='name'; render()"); settle(p); return p
 def cards(p): return p.locator(".grid > .poster")
 def ctl(p, i): return cards(p).nth(i).locator(".pick input, .reviewpill").first   # the card's focus target: the tick, or the Review pill
 def ticked(p): return p.eval_on_selector_all(".grid > .poster", "els=>els.filter(e=>e.querySelector('.pick input:checked')).map(e=>e.querySelector('.ptitle').textContent)")
