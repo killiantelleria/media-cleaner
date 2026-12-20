@@ -200,5 +200,5 @@ def t_mcux3_6_scroll_follows_button(b):   # the popover stays under the Filters 
 
 def t_mcux3_6_popover_keeps_siblings(b):   # filters.js adds its nodes to #popover and leaves what other files put there
     p = open_page(b, 1280, tv=LIB)
-    p.evaluate("document.getElementById('popover').append(Object.assign(document.createElement('i'),{id:'other'}))"); open_filters(p); p.keyboard.press("Escape")
+    p.evaluate("document.getElementById('popover').replaceChildren(); document.getElementById('popover').append(Object.assign(document.createElement('i'),{id:'other'})); for(const k in fx)delete fx[k]; render()"); open_filters(p); p.keyboard.press("Escape")
     assert p.locator("#popover #other").count() == 1

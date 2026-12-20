@@ -43,5 +43,13 @@ Conductor: apply `scratch keys-fixture-patch.diff` (one line in tests/test_ui_ke
   GREEN: python scratch/run_one.py test_ui_filters -> exit 0
 (scratch/run_one.py = C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCUX3-6/run_one.py: runs one test module on the same fake server and Chromium as tests/test_ui.py)
 
+- Fix round (review of 1ed0ddc): R1 'choose' class toggled on every fRow call; O1 one Intl.Collator; O4 hidden-picks, numeric and tie tests; O5 popover re-placed on scroll; O6 #popover.append
+  RED: python scratch/run_one.py test_ui_filters -> exit 1: t_mcux3_6_risk_follows_settings AssertionError Extras; t_mcux3_6_scroll_follows_button AssertionError 68; t_mcux3_6_popover_keeps_siblings red with the old replaceChildren
+  GREEN: python tests/test_ui.py -> exit 0
+
+## Deviations
+- AC-1 says focus on the dialog's first control. Conductor decision (2026-12-20): focus starts on the active Show choice (better dialog practice) instead of Reset, which is first in DOM order. The test comment says so.
+- `.sr` (visually hidden) is defined in filters.css; base.css is not ours, so it stays here (a global class: move it to base.css when that file is next touched).
+
 ## Cleanup owed
 C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCUX3-6 (run_one.py, shots.py, shots/, keys-fixture-patch.diff); worktree C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/lanes/MCUX3-6 (conductor removes). No server or browser left running.

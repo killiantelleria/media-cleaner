@@ -4,7 +4,7 @@ const shown=()=>inTab().filter(f=>(f.group+' '+f.name).toLowerCase().includes(q)
 const groupsOf=list=>list.reduce((m,f)=>m.set(f.group,[...(m.get(f.group)||[]),f]),new Map());
 const SORTS=[['safe','Safe junk first'],['size','Largest first'],['name','Name A to Z']], SHOWS=[['all','All'],['safe','Safe junk'],['risky','Needs your choice']];
 let fShow='all', fSort='safe', fTab=tab;   // kept for the visit: the sort stays across TV shows and Movies, Show starts at All on every page
-const byName=(a,b)=>a[0].localeCompare(b[0],undefined,{numeric:true,sensitivity:'base'})||(a[0]<b[0]?-1:a[0]>b[0]?1:0);
+const coll=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'}), byName=(a,b)=>coll.compare(a[0],b[0])||(a[0]<b[0]?-1:a[0]>b[0]?1:0);
 function viewGroups(){   // the titles in view, in on-screen order: [[name, files], ...]
  if(tab!==fTab){fTab=tab; fShow='all'}
  let g=[...groupsOf(shown())]; if(tab!=='tv'&&tab!=='movies')return g.sort(byName);   // Junk: by name until its own page sorts it
@@ -30,12 +30,12 @@ function fBuild(){
  const pop=h('div',{className:'pop',role:'dialog',hidden:true,ariaLabel:'Filters'},h('header',{},h('b',{textContent:'Filters'}),rst,x),
   h('div',{className:'pbody'},h('div',{className:'grp',textContent:'Show'}),seg,h('div',{className:'grp ln',textContent:'Select by what is wrong'}),h('p',{className:'pnote',textContent:'Tick a kind of file to select every file of that kind in this view.'}),list),
   h('footer',{className:'pfoot'},h('p',{},sum,h('span',{className:'sr',textContent:' · '}),det),done)); pop.setAttribute('aria-modal','true');
- const scrim=h('div',{className:'popscrim',hidden:true,onclick:()=>fClose(true)}); $('popover').replaceChildren(scrim,pop);
+ const scrim=h('div',{className:'popscrim',hidden:true,onclick:()=>fClose(true)}); $('popover').append(scrim,pop);
  Object.assign(fx,{ctls:h('div',{className:'ctls'},h('div',{className:'sortw'},sortBtn,menu),fb),sortBtn,menu,opts,fb,pop,scrim,segs,list,sum,det,rows:new Map(),shownKeys:''})}
 function fRow(c){   // one "Select by what is wrong" row, kept between paints
  let r=fx.rows.get(c.k); if(!r){const cb=h('input',{type:'checkbox'}), k=h('span',{className:'k',textContent:c.label}), sub=h('small'), ct=h('span',{className:'ct'}), lab=h('label',{className:'prow'+(c.ok?'':' choose')},cb,h('span',{className:'nm'},k,sub),ct);
   r={cb,sub,ct,lab,k:c.k}; cb.onchange=()=>{const x=fx.cur.find(y=>y.k===c.k); if(!x)return; cb.checked?SEL.add(x.tg.map(f=>f.id)):SEL.remove(x.all.map(f=>f.id)); if(typeof kAnchor!=='undefined')kAnchor=null; repaint(); fPaint()}; fx.rows.set(c.k,r)}
- const n=c.tg.filter(f=>picked.has(f.id)).length; r.cb.checked=n>0&&n===c.tg.length; r.cb.indeterminate=n>0&&n<c.tg.length; r.cb.disabled=!c.tg.length;
+ r.lab.classList.toggle('choose',!c.ok); const n=c.tg.filter(f=>picked.has(f.id)).length; r.cb.checked=n>0&&n===c.tg.length; r.cb.indeterminate=n>0&&n<c.tg.length; r.cb.disabled=!c.tg.length;
  r.ct.textContent=c.all.length; r.sub.textContent=c.ok?'Safe junk':'You choose, never selected for you'+(c.k==='dup'?' · keeps the best copy of each pair':''); return r}
 function fPaint(){   // the popover follows the view and the selection; the Filters button shows that a Show choice is on
  if(!fx.pop)return; fx.cur=fKinds(); const rows=fx.cur.map(fRow), key=fx.cur.map(c=>c.k).join(); if(key!==fx.shownKeys){fx.shownKeys=key; fx.list.replaceChildren(...rows.map(r=>r.lab))}
@@ -60,4 +60,4 @@ document.addEventListener('keydown',e=>{if(!fx.pop)return; const open=!fx.pop.hi
  else if(e.key==='Tab'&&open){const f=[...fx.pop.querySelectorAll('button,input')].filter(b=>!b.disabled&&b.getClientRects().length), i=f.indexOf(document.activeElement);
   if(i<0||(e.shiftKey&&i===0)||(!e.shiftKey&&i===f.length-1)){e.preventDefault(); f[e.shiftKey?f.length-1:0].focus()}}},true);
 document.addEventListener('click',e=>{if(fx.menu&&!fx.menu.hidden&&!e.target.closest('.sortw'))sClose(false)});
-addEventListener('resize',()=>{if(fx.pop&&!fx.pop.hidden)fPlace()});
+addEventListener('resize',()=>{if(fx.pop&&!fx.pop.hidden)fPlace()}); addEventListener('scroll',()=>{if(fx.pop&&!fx.pop.hidden)fPlace()},true);   // the popover stays under its button
