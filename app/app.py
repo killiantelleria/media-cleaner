@@ -268,6 +268,28 @@ def next_run(plan, after):
     return moment
 
 
+def low_risk_plan(s):
+    """What a clean run would move to junk: {library: [paths]}, from the saved settings 's'."""
+    plan = {}
+    for library in LIBRARIES:
+        items = scan(library)
+        dups = {i["path"] for i in items if i["cat"] == "dup"}
+        plan[library] = [i["path"] for i in items if s["low"].get(i["cat"]) and i["path"] not in dups]
+    return plan
+
+
+def clean_preview():
+    """Read-only: what 'Run low-risk clean now' would do with the saved settings. 'moves' go to junk and can be restored; 'deletes' are files
+    already in junk for longer than the purge days, which the same run erases for good (the test is the one delete_junk uses)."""
+    with LOCK:
+        s = settings()
+        total = sum(map(len, low_risk_plan(s).values()))
+        over = total > s["limit"]
+        gone = junk_older_than(s["purgeDays"]) if s["purgeDays"] else []
+        return {"moves": 0 if over else total, "overLimit": total if over else 0, "limit": s["limit"], "purgeDays": s["purgeDays"],
+                "deletes": len(gone), "deleteSize": sum(i["size"] for i in gone)}
+
+
 def run_auto(how):
     """Move everything low risk to junk, then purge old junk if asked. Returns the log entry."""
     with LOCK:
@@ -276,11 +298,7 @@ def run_auto(how):
         if READ_ONLY:
             entry["note"] = "preview mode: nothing was changed"
             return entry
-        plan = {}
-        for library in LIBRARIES:
-            items = scan(library)
-            dups = {i["path"] for i in items if i["cat"] == "dup"}
-            plan[library] = [i["path"] for i in items if s["low"].get(i["cat"]) and i["path"] not in dups]
+        plan = low_risk_plan(s)
         total = sum(map(len, plan.values()))
         if total > s["limit"]:
             entry["note"] = "stopped: %d files is over the limit of %d. Check the list by hand." % (total, s["limit"])
@@ -1050,6 +1068,35 @@ def split_plan(library="movies"):
     return plan
 
 
+def split_left(library="movies"):
+    """Films the last Organise move left alone in a folder with another name (the folder held a collection): the plan no longer lists them, so the page names them."""
+    journal = read_json("splits.json", None)
+    if not isinstance(journal, dict):
+        return []
+    root, ignored, out = os.path.realpath(os.path.join(DATA, LIBRARIES[library])), read_json("ignored.json", {}), []
+    for rel in sorted({os.path.dirname(m["from"]) for m in journal.get("moves", []) if isinstance(m, dict) and "from" in m}):
+        try:
+            folder = inside(DATA, rel)
+        except ValueError:
+            continue
+        if not os.path.isdir(folder) or os.path.realpath(folder) == root or not os.path.realpath(folder).startswith(root + os.sep):
+            continue
+        films = {}
+        for name in os.listdir(folder):
+            path, (stem, ext) = os.path.join(folder, name), os.path.splitext(name)
+            try:
+                big = os.path.getsize(path) >= 50 * MB
+            except OSError:
+                continue
+            if ext.lower() in VIDEO and big and not SAMPLE.search(stem) and not os.path.islink(path) and os.path.relpath(path, DATA).replace(os.sep, "/") not in ignored:
+                films.setdefault(film_key(name) or part_key(name) or ("", stem.lower()), []).append(stem)
+        if len(films) == 1:
+            name = folder_name(sorted(next(iter(films.values())))[0])
+            if name and name != os.path.basename(folder):
+                out.append({"folder": os.path.basename(folder), "film": name})
+    return out
+
+
 def split_apply(library, ids):
     """Move the chosen films into their own folders. Never overwrites. Writes a journal so the last batch can be undone."""
     with LOCK:
@@ -1197,12 +1244,15 @@ def restore(paths):
     return {"done": done, "errors": errors[:20]}
 
 
+def junk_older_than(days):
+    """The junk items that have been there longer than N days (a file with no stamp is not older than anything)."""
+    stamps, limit = read_json("junked.json", {}), time.time() - days * 86400
+    return [i for i in junk_list() if stamps.get(i["path"], time.time()) < limit]
+
+
 def delete_junk(older_than_days=0):
     """Erase from junk only: all of it, or what has been there longer than N days."""
-    items = junk_list()
-    if older_than_days:
-        stamps, limit = read_json("junked.json", {}), time.time() - older_than_days * 86400
-        items = [i for i in items if stamps.get(i["path"], time.time()) < limit]
+    items = junk_older_than(older_than_days) if older_than_days else junk_list()
     done = 0
     for item in items:
         try:
@@ -1264,12 +1314,14 @@ class Handler(BaseHTTPRequestHandler):
             with open(UI, "rb") as f:
                 return self.reply(200, f.read(), "text/html")
         if url.path == "/api/split":
-            return self.reply(200, json.dumps({"items": split_plan("movies"), "undo": read_json("splits.json", None) and {"when": read_json("splits.json", {})["when"], "count": len(read_json("splits.json", {})["moves"])}}))
+            return self.reply(200, json.dumps({"items": split_plan("movies"), "undo": read_json("splits.json", None) and {"when": read_json("splits.json", {})["when"], "count": len(read_json("splits.json", {})["moves"])}, "left": split_left("movies")}))
         if url.path == "/api/log":
             n = int(dict(urllib.parse.parse_qsl(url.query)).get("lines", "200") or 200)
             return self.reply(200, read_log(max(10, min(n, 5000))), "text/plain")
         if url.path == "/api/seerr-requests":
             return self.reply(200, json.dumps(seerr_requests_view()))
+        if url.path == "/api/clean-preview":  # read-only, so it is allowed in preview mode too
+            return self.reply(200, json.dumps(clean_preview()))
         if url.path == "/api/jobs":
             return self.reply(200, json.dumps(list(JOBS.values())[-5:]))
         if url.path == "/api/all":
@@ -1354,7 +1406,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps(split_undo()))
         if self.path == "/api/run":
             entry = run_auto("run now")
-            return self.reply(200, json.dumps({"done": entry["moved"], "errors": [entry["note"]] if entry["note"] else []}))
+            return self.reply(200, json.dumps({"done": entry["moved"], "deleted": entry["deleted"], "errors": [entry["note"]] if entry["note"] else []}))
         if self.path == "/api/quarantine" and body.get("lib") in LIBRARIES:
             with LOCK:
                 result = quarantine(body["lib"], body.get("paths", []))

@@ -4,7 +4,8 @@ const dsvg=k=>'<svg viewBox="0 0 24 24" aria-hidden="true">'+(dIcons[k]||GI[k])+
 let dSeas=new Map(), dFor=null;   // which seasons are open (by name), and the title they belong to
 const dBaseName=f=>f.name.split('/').pop(), dExtOf=n=>{const i=n.lastIndexOf('.'); return i>0?n.slice(i).toLowerCase():''};
 const dPartRe=/(?:^|[ ._\-\[(])(?:cd|disc|disk|part|pt)[ ._\-]?(\d+)(?:[ ._\-\])]|$)/i;   // the part number, as app.py PART finds it
-function dDupHow(){return prefs?[(prefs.dupGood.length?prefs.dupGood.map(r=>r+'p').join('/')+' first':'highest resolution'),prefs.dupSource?'better source':'',prefs.dupHevc?'HEVC':'',prefs.dupSize==='smaller'?'smaller file':'larger file'].filter(Boolean).join(', '):''}
+function dDupHow(){return prefs?[(prefs.dupGood.length?prefs.dupGood.map(r=>r===2160?'4K':r+'p').join(' or ')+' first':'the highest resolution first'),prefs.dupSource?'the better source':'',prefs.dupHevc?'HEVC':'',prefs.dupSize==='smaller'?'the smaller file':'the larger file'].filter(Boolean).join(', then '):''}   // the order the suggestion follows, as a sentence
+const dYears=(list,tv)=>tv?[]:[...new Set(list.map(f=>f.year).filter(Boolean))].sort();   // the films in one card: movies of one title can have different years (Halloween 1978 and 2018)
 const dNever=f=>safeHere(f)?'':'. Never selected for you';   // true only while the category is not low risk in Settings
 function reasonFor(f){   // one line per file, from fields already in /api/all (spec 5); the scan rules of app.py scan() in plain words
  const n=dBaseName(f).toLowerCase(), e=dExtOf(n);
@@ -16,7 +17,7 @@ function reasonFor(f){   // one line per file, from fields already in /api/all (
   case 'extra': return 'Video under 50 MB, such as a deleted scene'+dNever(f);
   case 'other': return 'Not a video, subtitle or picture ('+(e||'no extension')+')'+dNever(f);
   case 'parts': {const m=dPartRe.exec(n.replace(/\.[^.]+$/,'')); return m?'Part '+(+m[1])+' of a film split into pieces':'Part of a film split into pieces'}
-  case 'dup': return f.best?'Suggested: '+(dDupHow()?'keeps the copy that '+dDupHow():'the best copy by your Duplicates settings'):'Another copy of '+(libOf(f)==='tv'&&f.dupkey?f.dupkey:'this film');
+  case 'dup': return f.best?(dDupHow()?'Suggested copy to keep: '+dDupHow()+'.':'Suggested copy to keep, by your Duplicates settings'):'Another copy of '+(libOf(f)==='tv'&&f.dupkey?f.dupkey:'this film');
   case 'junked': return typeof f.junked==='string'&&f.junked?'Moved to Junk on '+f.junked.slice(0,10):'Waiting in Junk';
  } return ''}
 function dQuality(f){   // "1080p BluRay x264": the resolution, source and codec found in the file name, in that order; the file name when none is
@@ -80,7 +81,8 @@ function dTv(list,body){
   body.append(h('div',{className:'season'},h('div',{className:'shead'},chev,s.length?dTick(fl,'Tick the safe files of '+label,'s:'+label,'stick'):h('span',{className:'tickgap'}),dKey(tog,'t:'+label)),inner))})}
 function dSummary(list,tv){
  const s=list.filter(safeHere), st=SEL.stateOf(list), jk=tab==='junk', ns=tv?dSeasonOf(s).filter(g=>g[2]!==null).length:0;
- const head=jk?nf(list.length,'file')+' in Junk, '+sz(total(list)):s.length?nf(s.length,'safe file')+(ns?' in '+nf(ns,'season'):'')+', '+sz(total(s)):'No safe files in this title';
+ const yrs=dYears(list,tv), films=yrs.length>1?nf(yrs.length,'film')+' here: ':'';   // more than one film in the card: say so
+ const head=films+(jk?nf(list.length,'file')+' in Junk, '+sz(total(list)):s.length?nf(s.length,'safe file')+(ns?' in '+nf(ns,'season'):'')+', '+sz(total(s)):'No safe files in this title');
  const note=!s.length?'Everything here needs your choice. Nothing is ticked for you.':st==='ticked'?'Ticked, because this title is selected. Untick any file you want to keep.':st==='mixed'?'Some of these files are ticked. Tick or untick any file below.':tv?'Ticking a season selects its safe files only.':jk?'Tick the files you want back.':'Nothing is ticked yet. Tick a section, or any file below.';
  const ic=h('span',{className:'bi',innerHTML:gsvg(s.length?'shield':'warn')}), box=h('div',{className:'dsum'+(s.length?'':' warn')},ic,h('div',{className:'bt'},h('b',{textContent:head}),h('span',{textContent:note})));
  if(tv&&s.length){const all=h('button',{className:'btn',innerHTML:gsvg('check'),onclick:()=>{SEL.add(s.map(f=>f.id)); repaint()}}); all.append('Tick all safe'); box.append(dKey(all,'tickall'))}   // idempotent: it adds, it never unticks
@@ -96,9 +98,9 @@ function renderDrawer(){
  const nav=(cls,label,ico,to)=>{const b=h('button',{className:'ibtn '+cls,ariaLabel:label,disabled:!to,onclick:()=>{openGroup=to; renderDrawer()}}); b.innerHTML=dsvg(ico); return dKey(b,cls)};
  const close=h('button',{className:'ibtn close',ariaLabel:'Close',onclick:closeDrawer}); close.innerHTML=dsvg('x'); close.append('Close');   // aria-label for readers; the text node keeps the button findable as text 'Close' (1.1.1 tests), pushed out of sight and clipped by css   // the name is real text (collapsed by css), so the button reads Close to everything, 1.1.1 tests included
  const tile=h('span',{className:'tile'}); if(a&&a.poster)tile.append(h('img',{src:a.poster,alt:''})); else tile.append(h('span',{className:'art',textContent:title,ariaHidden:'true'}));
- const ns=tv?new Set(list.map(seasonNo).filter(x=>x!==null)).size:0;
+ const ns=tv?new Set(list.map(seasonNo).filter(x=>x!==null)).size:0, yrs=dYears(list,tv);
  const hero=h('div',{className:'hero'},h('span',{className:'handle'}),h('div',{className:'dnav'},nav('dprev','Previous title','prev',at>0&&vg[at-1][0]),h('span',{className:'dpos',textContent:(at+1)+' of '+vg.length}),nav('dnext','Next title','next',at<vg.length-1&&vg[at+1][0]),h('span',{className:'sp'}),dKey(close,'close')),
-  h('div',{className:'dhead'},h('span',{className:'dposter'},tile),h('div',{},h('h2',{textContent:title}),h('p',{className:'sub',textContent:[(a&&a.year)||list[0].year,ns?nf(ns,'season'):'',nf(list.length,'file'),sz(total(list))].filter(Boolean).join(' · ')}))));
+  h('div',{className:'dhead'},h('span',{className:'dposter'},tile),h('div',{},h('h2',{textContent:title}),h('p',{className:'sub',textContent:[yrs.length>1?(yrs.length<4?yrs.slice(0,-1).join(', ')+' and '+yrs[yrs.length-1]:yrs.length+' films'):(a&&a.year)||list[0].year,ns?nf(ns,'season'):'',nf(list.length,'file'),sz(total(list))].filter(Boolean).join(' · ')}))));
  const body=h('div',{className:'body'},h('section',{className:'sect first'},dSummary(list,tv))); if(tv)dTv(list,body); else dMovie(list,body);
  const mine=list.filter(f=>picked.has(f.id)), n=mine.length, nsafe=mine.filter(safeHere).length, jk=tab==='junk';
  const sub=!n?'Nothing is ticked here':jk?'Ready to put back':[nsafe?nf(nsafe,'safe file'):'',n>nsafe?(n-nsafe)+' you chose':''].filter(Boolean).join(' and ');

@@ -1,6 +1,7 @@
 /* organise.css: the Organise page (MCUX3-9). Everything is scoped under .org (pages.css belongs to MCUX3-10, so these rules out-rank .panel and .opt there by specificity). Tokens only. */
 .org.panel{max-width:none;margin-bottom:96px}
 .org .sub{margin:0 0 16px;font-size:13px}
+.org .oblk{color:var(--warning);font-weight:600}
 .org .onote{display:flex;align-items:center;gap:14px;padding:12px 14px;margin:0 0 16px;border:1px solid var(--line);background:var(--surface);border-radius:var(--r3)}
 .org .onote>div{flex:1;min-width:0}.org .onote b{display:block;font-size:14px}.org .onote small{display:block;color:var(--muted);font-size:12px}
 .org .ogrp{border:1px solid var(--line);background:var(--surface);border-radius:var(--r3);margin:0 0 16px;overflow:hidden}

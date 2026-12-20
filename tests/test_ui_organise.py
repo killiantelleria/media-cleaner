@@ -235,6 +235,6 @@ def t_mcux3_9_polish_reclick(b):   # click Organise in the menu while on it: the
 
 def t_mcux3_9_polish_nits(b):   # no Select all when no film can move; a blocked id in the selection is never sent
     p = org(b, 1280, plan=[film("c1", "Coastline Collection", "Coastline (2005)", 6_000_000_000, blocked="Coastline (2005).mkv already exists there")], undo=None)
-    t = p.inner_text(".org .obar"); assert "Select all" not in t and "All 0" not in t and "0 of 0" in t, t
+    t = p.inner_text(".org .obar"); assert "Select all" not in t and "All 0" not in t and "No film can be moved yet" in t, t   # D12 (FIXB): the bar says no film can move, not "0 of 0"
     p = org(b, 1280); n = len(posted("/api/split")); p.evaluate("splitSel.add('c1'); orgSync()"); move_btn(p).click(force=True); p.wait_for_timeout(200)
     assert not p.locator("#modal.show").count() and len(posted("/api/split")) == n, "a blocked film is never in the move"
