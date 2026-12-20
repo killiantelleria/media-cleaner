@@ -689,8 +689,16 @@ def prune(folder, stop):
         folder = os.path.dirname(folder)
 
 
+def junk_day(stamp):
+    """The day a file went to junk, from its junked.json stamp ("YYYY-MM-DD"); "" when there is no usable stamp (junk made by an older version)."""
+    try:
+        return datetime.date.fromtimestamp(float(stamp)).isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
 def junk_list():
-    items = []
+    items, stamps = [], read_json("junked.json", {})
     for folder, dirs, files in os.walk(JUNK):
         names = files if files or dirs or folder == JUNK else [""]  # "" = an empty folder that was cleaned
         for name in names:
@@ -701,7 +709,7 @@ def junk_list():
             top = parts[0] if len(parts) > 1 or not name else os.path.splitext(parts[0])[0]
             title, year = title_of(top)
             items.append({"path": rel, "lib": lib, "group": title, "year": year, "folder": parts[0] if len(parts) > 1 else "",
-                          "name": "/".join(parts[1:]) or parts[0], "size": os.path.getsize(path) if name else 0, "cat": "junked"})
+                          "name": "/".join(parts[1:]) or parts[0], "size": os.path.getsize(path) if name else 0, "cat": "junked", "junked": junk_day(stamps.get(rel))})
     return sorted(items, key=lambda i: i["path"].lower())
 
 
