@@ -41,11 +41,11 @@ function renderNav(){
  if(on&&(on.offsetLeft<nav.scrollLeft||on.offsetLeft+on.offsetWidth>nav.scrollLeft+nav.clientWidth))nav.scrollLeft=on.offsetLeft-(nav.clientWidth-on.offsetWidth)/2;
  navFade()
 }
-// page header: extra buttons first, then Update Plex (only when Plex is set up), right next to the title
+// page header: extra buttons first, then Update Plex (only when Plex is set up, and only on the pages you open: TV shows, Movies, Junk, Organise), right next to the title
 function actions(...extra){
  const px=h('button',{className:'btn',textContent:'Update Plex',title:'Ask Plex to rescan its libraries',disabled:readOnly,onclick:async()=>{px.disabled=true;
   try{const r=await api('plex-scan'); toast(r.errors.length?r.errors[0]:'Plex is rescanning'+(r.done?' '+r.done+' libraries':''))}catch(e){toast('That did not work: '+e.message)} px.disabled=readOnly}});
- $('hact').replaceChildren(...extra,...(plexSet?[px]:[]))}
+ $('hact').replaceChildren(...extra,...(plexSet&&[...LIBS,'organise'].includes(tab)?[px]:[]))}
 function renderHead(){
  const all=inTab(); $('title').textContent={tv:'TV shows',movies:'Movies',junk:'Junk'}[tab]+(readOnly?' (preview, nothing can change)':'');
  $('sub').textContent=tab==='junk'?(all.length?all.length+' files waiting, '+sz(total(all))+'. Restore them or delete them for good.':'Cleaned files wait here until you delete them.')
