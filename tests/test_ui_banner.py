@@ -1,0 +1,141 @@
+"""Page tests of MCUX3-7 (R2): the persistent result banner with Undo, which replaces the toast for Move to Junk and Keep.
+Seam: Playwright page against the fake server; its POST log (posted) shows the undo bodies. Replies that differ from the fake's
+default are given by page.route. Run them with python tests/test_ui.py."""
+import copy, json
+from uifake import *
+
+def fl(lib, g, rel, size, cat, **kw):
+    return {"path": "media/%s/%s/%s" % (lib, g, rel), "group": g, "year": "", "folder": rel.split("/")[0] if "/" in rel else "", "name": rel, "size": size, "cat": cat, **kw}
+def title_files(g, lib="tv"): return [fl(lib, g, "S01/a.txt", 4 * 10**6, "junk"), fl(lib, g, "S01/b.png", 3 * 10**6, "image"), fl(lib, g, "S01/c.nfo", 2 * 10**6, "junk")]   # 3 safe files, 9 MB
+def lib_of(n): return [f for i in range(1, n + 1) for f in title_files("T%02d" % i)]   # n titles, 3n files, 9n MB
+LIB = lib_of(9)
+def paths_of(lst, *titles): return sorted(f["path"] for f in lst if f["group"] in titles)
+def T(*nums): return ["T%02d" % n for n in nums]
+def junked(lst): return [{**f, "cat": "junked", "lib": "tv"} for f in lst]
+def stg(days):
+    s = copy.deepcopy(fresh()["settings"]); s["purgeDays"] = days; return s
+
+def page(b, width=1280, tv=None, **kw): return open_page(b, width, tv=LIB if tv is None else tv, **kw)
+def tick(p, title): p.locator(".poster:has(.ptitle:text-is('%s')) .pick input" % title).click()
+def move_titles(p, *titles):   # tick the titles, Move to Junk, confirm
+    for t in titles: tick(p, t)
+    p.click("#bar button.primary"); p.wait_for_selector("#modal.show"); p.click("#modal button:text-is('Move to Junk')")
+def banner_text(p): return " ".join(p.inner_text("#banner").split())
+def wait_banner(p, text): p.wait_for_function("t=>document.querySelector('#banner').innerText.replace(/\\s+/g,' ').includes(t)", arg=text)
+def btns(p): return p.eval_on_selector_all("#banner button", "els=>els.map(e=>(e.textContent||e.ariaLabel).trim())")
+def has_banner(p): return p.locator("#banner .banner").count() == 1
+def wait_post(path, n=1):
+    for _ in range(60):
+        if len(posted(path)) >= n: return posted(path)
+        time.sleep(.1)
+    raise AssertionError("no POST to " + path)
+def reply(p, route, body):   # answer a POST with a fixed JSON body and record the request body
+    seen = []
+    p.route("**/api/" + route, lambda r: (seen.append(r.request.post_data_json), r.fulfill(status=200, content_type="application/json", body=json.dumps(body))))
+    return seen
+def moved_page(b, **kw):   # T01..T07 moved to Junk: 21 files, 63 MB, banner up
+    p = page(b, **kw); move_titles(p, *T(1, 2, 3, 4, 5, 6, 7)); wait_banner(p, "Moved 21 files"); return p
+
+def t_mcux3_7_ac1(b):   # the banner text, the purge sentence for 14 and 0 days, the three buttons, no toast, still there after 10 s
+    p = page(b, settings=stg(14)); move_titles(p, *T(1, 2, 3, 4, 5, 6, 7)); wait_banner(p, "Moved 21 files")
+    t = banner_text(p); assert "Moved 21 files (63 MB) from 7 titles to Junk" in t, t
+    assert "deletes it for good after 14 days" in t and "Nothing is deleted" in t and "Undo puts every file back where it was" in t, t
+    assert btns(p) == ["Undo", "View Junk", "Close this message"], btns(p)
+    assert posted("/api/quarantine")[0]["lib"] == "tv" and not p.locator("#toast.show").count(), "no toast"
+    p.wait_for_timeout(10000); assert has_banner(p) and btns(p)[0] == "Undo" and not p.locator("#toast.show").count()
+    assert "Moved 21 files" in banner_text(p) and not p.errors, p.errors
+    p = page(b, settings=stg(0)); move_titles(p, "T01"); wait_banner(p, "Moved 3 files")
+    t = banner_text(p); assert "Moved 3 files (9 MB) from 1 title to Junk" in t and "keeps it until you delete it" in t and "for good after" not in t, t
+    p.click("#banner button[aria-label='Close this message']"); assert not has_banner(p) and not p.evaluate("sessionStorage.getItem('mc-undo')")   # Close hides it for good
+
+def t_mcux3_7_ac2(b):   # Undo posts /api/restore with exactly the moved paths; "Put back 21 files" with Close only; failed paths stay out; a failing restore keeps Undo
+    p = moved_page(b); p.click("#banner button:text-is('Undo')")
+    body = wait_post("/api/restore"); assert len(body) == 1 and set(body[0]) == {"paths"} and sorted(body[0]["paths"]) == paths_of(LIB, *T(1, 2, 3, 4, 5, 6, 7)), body
+    wait_banner(p, "Put back 21 files"); assert btns(p) == ["Close this message"], btns(p)
+    p.click("#banner button[aria-label='Close this message']"); assert not has_banner(p)
+    # the move itself only partly worked: the reply lists 3 failures, Undo covers the 18 that moved
+    p = page(b); bad = paths_of(LIB, "T07"); seen = reply(p, "quarantine", {"done": 18, "errors": [x + ": Permission denied" for x in bad]})
+    move_titles(p, *T(1, 2, 3, 4, 5, 6, 7)); wait_banner(p, "Moved 18 of 21 files"); t = banner_text(p)
+    assert "3 could not be moved" in t and "Permission denied" in t, t
+    p.click("#banner button:text-is('Undo')"); body = wait_post("/api/restore"); assert sorted(body[0]["paths"]) == paths_of(LIB, *T(1, 2, 3, 4, 5, 6)), body
+    wait_banner(p, "Put back 18 files")
+    # a restore that fails keeps Undo and shows the error; a second try works
+    p = moved_page(b); seen = reply(p, "restore", {"done": 0, "errors": ["media/tv/T01/S01/a.txt: Junk file is gone"]})
+    p.click("#banner button:text-is('Undo')"); wait_banner(p, "Junk file is gone"); assert "Undo" in btns(p) and "Put back" not in banner_text(p), btns(p)
+    assert len(seen) == 1 and len(seen[0]["paths"]) == 21
+    p.unroute("**/api/restore"); p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 21 files"); assert btns(p) == ["Close this message"] and not p.errors
+
+def t_mcux3_7_ac3(b):   # Keep: "Kept 3 files: they will not show up again", Undo posts /api/unignore {lib, paths}, no View Junk
+    p = page(b); tick(p, "T01"); p.click("#bar button:text-is('Keep')"); wait_banner(p, "Kept 3 files")
+    assert "Kept 3 files: they will not show up again" in banner_text(p) and btns(p) == ["Undo", "Close this message"], (banner_text(p), btns(p))
+    assert not p.locator("#toast.show").count()
+    body = posted("/api/ignore"); assert body == [{"lib": "tv", "paths": paths_of(LIB, "T01")}], body
+    p.click("#banner button:text-is('Undo')"); body = wait_post("/api/unignore"); assert body == [{"lib": "tv", "paths": paths_of(LIB, "T01")}], body
+    wait_banner(p, "Put back 3 files"); assert btns(p) == ["Close this message"] and not p.errors, p.errors
+
+def t_mcux3_7_ac4(b):   # ticking, search, drawer, Movies and back, saving Settings keep the banner and its Undo; a second move replaces it; Delete for good replaces it with no Undo
+    mv = [fl("movies", "Film One", "Film One.txt", 4 * 10**6, "junk")]
+    p = page(b, movies=mv); move_titles(p, *T(1, 2, 3, 4, 5, 6, 7)); wait_banner(p, "Moved 21 files")
+    def still(why): assert has_banner(p) and btns(p)[0] == "Undo" and "Moved 21 files" in banner_text(p), (why, banner_text(p))
+    tick(p, "T08"); still("tick"); p.click("#bar button[aria-label='Clear selection']")
+    p.fill("#q", "T0"); still("search"); p.fill("#q", "")
+    p.locator(".poster .open").first.click(); p.wait_for_selector("#drawer.show"); still("drawer"); p.keyboard.press("Escape")
+    goto(p, "Movies"); p.wait_for_selector(".poster"); still("Movies"); goto(p, "TV shows"); p.wait_for_selector(".poster"); still("back")
+    settings(p, "Duplicates")
+    p.select_option("select[aria-label=Size]", "larger"); p.click("#bar button:text-is('Save')"); p.wait_for_selector("#bar:has-text('All saved')")
+    goto(p, "TV shows"); p.wait_for_selector(".poster"); still("Settings saved")
+    n = len(posted("/api/restore")); move_titles(p, "T08"); wait_banner(p, "Moved 3 files")   # a second move replaces it
+    assert has_banner(p) and "Moved 21" not in banner_text(p), banner_text(p)
+    p.click("#banner button:text-is('Undo')"); body = wait_post("/api/restore", n + 1); assert [sorted(x["paths"]) for x in body[n:]] == [paths_of(LIB, "T08")], body   # only the second move: the first Undo is gone
+    assert not p.errors, p.errors
+    jk = junked(title_files("Old")); p = page(b, junk=jk); move_titles(p, "T01"); wait_banner(p, "Moved 3 files"); goto(p, "Junk"); p.wait_for_selector(".poster")
+    tick(p, "Old"); p.click("#bar button.danger"); p.wait_for_selector("#modal.show"); p.fill("#modal input", "DELETE"); p.click("#modal button.danger")
+    wait_post("/api/delete"); p.wait_for_function("!document.querySelector('#banner .banner')"); assert not has_banner(p) and not p.evaluate("sessionStorage.getItem('mc-undo')")
+
+def t_mcux3_7_replaced_by_every_action(b):   # restore, delete, ignore, unignore, join, run, split and split-undo each replace the banner (their Undo is gone); a UI restore from Junk too
+    for what in ("restore", "delete", "ignore", "unignore", "join", "run", "split", "split-undo"):
+        p = moved_page(b); assert has_banner(p)
+        p.evaluate("w=>fetch('api/'+w,{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:'{}'})", what)
+        p.wait_for_function("!document.querySelector('#banner .banner')"); assert btns(p) == [], what; assert not p.evaluate("sessionStorage.getItem('mc-undo')"), what
+    jk = junked(title_files("Old")); p = page(b, junk=jk); move_titles(p, "T01"); wait_banner(p, "Moved 3 files"); goto(p, "Junk"); p.wait_for_selector(".poster")
+    tick(p, "Old"); p.click("#bar button.primary"); wait_post("/api/restore"); p.wait_for_function("!document.querySelector('#banner .banner')"); assert btns(p) == []
+
+def t_mcux3_7_ac5(b):   # a reload brings the banner back with only the paths still in Junk; none left = no banner; a new session shows none
+    p = moved_page(b); keep = paths_of(LIB, *T(1, 2, 3, 4, 5, 6))   # 3 files (T07) were purged meanwhile
+    S["junk"] = junked([f for f in LIB if f["path"] in keep]); S["tv"] = [f for f in LIB if f["path"] not in keep]
+    p.reload(); p.wait_for_selector(".poster"); wait_banner(p, "Moved 18 files"); t = banner_text(p); assert "(54 MB) from 6 titles to Junk" in t and btns(p)[0] == "Undo", t
+    p.click("#banner button:text-is('Undo')"); body = wait_post("/api/restore")[-1]; assert sorted(body["paths"]) == keep, body
+    p = moved_page(b); S["junk"] = []; p.reload(); p.wait_for_selector(".poster"); p.wait_for_timeout(400)
+    assert not has_banner(p) and not p.evaluate("sessionStorage.getItem('mc-undo')"), "nothing left in Junk"
+    p = moved_page(b); p2 = page(b)   # another browser context is another session
+    p2.wait_for_timeout(300); assert not has_banner(p2) and p2.locator("#banner").inner_text().strip() == "", "a new session has no banner"
+    p = page(b); tick(p, "T01"); tick(p, "T02"); p.click("#bar button:text-is('Keep')"); wait_banner(p, "Kept 6 files")   # Keep: shown again only for paths still ignored
+    two = paths_of(LIB, "T01")
+    p.route("**/api/all", lambda r: (lambda resp: r.fulfill(response=resp, json={**resp.json(), "ignored": [{"lib": "tv", "path": x, "group": "T01", "name": "x", "cat": "junk", "when": "2026-12-20"} for x in two]}))(r.fetch()))
+    p.reload(); p.wait_for_selector(".poster"); wait_banner(p, "Kept 3 files"); p.click("#banner button:text-is('Undo')")
+    assert wait_post("/api/unignore")[-1] == {"lib": "tv", "paths": two}
+
+def t_mcux3_7_ac6(b):   # role=status, no focus steal, "Moving F files to Junk..." while it runs, 44 px buttons at 390 px in both themes, no sideways scroll
+    p = page(b); assert p.get_attribute("#banner", "role") == "status"
+    p.evaluate("""()=>{const f0=window.fetch; window.fetch=(u,i)=>/api\\/quarantine/.test(u)?new Promise(res=>{window.__go=()=>res(f0(u,i))}):f0(u,i)}""")
+    p.focus("#q"); move_titles(p, *T(1, 2, 3, 4, 5, 6, 7)); wait_banner(p, "Moving 21 files to Junk...")
+    assert not p.locator("#toast.show").count() and btns(p) == [], (btns(p), "busy: no buttons")
+    p.evaluate("window.__go()"); wait_banner(p, "Moved 21 files")
+    assert p.evaluate("!document.activeElement.closest('#banner')"), "the banner does not take focus"
+    for theme in ("light", "dark"):
+        for width in (1280, 390):
+            p = moved_page(b, width=width); p.evaluate("t=>document.documentElement.setAttribute('data-theme',t)", theme); p.wait_for_timeout(100)
+            hs = p.eval_on_selector_all("#banner button", "els=>els.map(e=>[e.textContent.trim()||e.ariaLabel,Math.round(e.getBoundingClientRect().height),Math.round(e.getBoundingClientRect().width)])")
+            assert len(hs) == 3, hs
+            if width == 390: assert all(h >= 44 and w >= 44 for _, h, w in hs), hs
+            assert no_h_scroll(p) and not [c for c in short_controls(p) if c[0].startswith(("BUTTON:Undo", "BUTTON:View", "BUTTON:Close"))], (theme, width)
+            r = p.eval_on_selector("#banner .banner", "e=>{const b=e.getBoundingClientRect();return [Math.round(b.left),Math.round(b.right),innerWidth]}"); assert 0 <= r[0] and r[1] <= r[2], r
+            assert not p.errors, p.errors
+
+def t_mcux3_7_delete_modal(b):   # the Junk delete modal says it deletes everything in Junk, with the whole-Junk count; the typed DELETE stays
+    jk = junked(title_files("Show A") + title_files("Show B")); p = page(b, junk=jk); goto(p, "Junk"); p.wait_for_selector(".poster"); tick(p, "Show B")
+    p.click("#bar button.danger"); p.wait_for_selector("#modal.show"); t = " ".join(p.inner_text("#modal").split())
+    assert "This deletes everything in Junk (6 files), not only the titles you ticked." in t and "for good?" in t and "cannot be undone" in t, t
+    assert p.locator("#modal button.danger").is_disabled(); p.fill("#modal input", "DELETE"); assert p.locator("#modal button.danger").is_enabled()
+    jk = junked(title_files("Solo")[:1]); p = page(b, junk=jk); goto(p, "Junk"); p.wait_for_selector(".poster"); tick(p, "Solo"); p.click("#bar button.danger"); p.wait_for_selector("#modal.show")
+    assert "everything in Junk (1 file), not only" in " ".join(p.inner_text("#modal").split())
