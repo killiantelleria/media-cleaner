@@ -103,3 +103,7 @@ Menu without Requests (Seerr not set), 1 show poster, clean moved 2 files to Jun
 ## Cleanup owed
 - C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCB-1 (venv `pw`, screenshots `shots`, `shots2`, `shots3`, `realdata`, scripts). Kept on purpose so the reviewer can open the screenshots.
 - Worktree C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/lanes/MCB-1 left for the conductor.
+
+## Micro change: Update Plex only on TV shows, Movies, Junk, Organise (owner: "ok those 4")
+RED: python tests/test_ui.py -> exit 1: t_ac1 AssertionError ('Requests', 0)
+GREEN: python tests/test_ui.py -> exit 0 (all 18 ok). Branch was fast-forwarded to worktree-seerr-retry 373de9e first (which had deleted STATUS.md; restored here from 3f94219).
