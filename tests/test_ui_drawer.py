@@ -205,7 +205,7 @@ def t_mcux3_5_f2_destructive(b):   # the paths that move files
     n, m = len(posted("/api/quarantine")), len(posted("/api/ignore")); assert p.locator("#drawer .foot button.primary").is_disabled() and picked(p) == []
     p.wait_for_timeout(200); assert len(posted("/api/quarantine")) == n and len(posted("/api/ignore")) == m   # Keep both posts nothing
     row_by_id(p, d[0]["path"]).locator("input").check(); p.click("#drawer .foot button.primary"); p.wait_for_selector("#modal.show")
-    assert "Move 1 files to Junk?" in p.inner_text("#modal"); p.click("#modal button:text-is('Move to Junk')"); p.wait_for_timeout(400)
+    assert "Move 1 file to Junk?" in p.inner_text("#modal"); p.click("#modal button:text-is('Move to Junk')"); p.wait_for_timeout(400)
     assert posted("/api/quarantine")[-1] == {"lib": "movies", "paths": [d[1]["path"]]}, posted("/api/quarantine")   # exactly the other copy
     assert not p.locator("#drawer.show").count() and p.evaluate("openGroup") is None and not p.errors, p.errors   # the title is gone: the drawer closed cleanly
     film = [mv("a.nfo", 10**6, "junk"), mv("b.txt", 10**6, "junk")]
