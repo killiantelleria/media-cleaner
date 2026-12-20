@@ -18,7 +18,7 @@ function cardMeta(list){   // "3 seasons · 2.8 GB" on TV, "3 files · 2.8 GB" o
  return (n?nf(n,'season'):nf(list.length,'file'))+' · '+sz(total(list))}
 // opts: badge (text or fn(name,list), e.g. "2 d" on Junk), meta (text or fn). On Junk every file counts as safe through tab (safeHere); there is no allSafe option
 function posterCard(name,list,opts={}){
- const card=h('div',{className:'poster'}); card.style.setProperty('--h',hue(name));
+ const card=h('div',{className:'poster'}); card.dataset.group=name; card.style.setProperty('--h',hue(name));   // the stamp keys.js resolves a card to its files by
  const a=artFor(list[0]), title=(a&&a.title)||name, risky=list.filter(f=>!safeHere(f)).length, review=SEL.stateOf(list)==='review';
  const val=v=>typeof v==='function'?v(name,list):v, meta=val(opts.meta)||cardMeta(list), badge=val(opts.badge);
  const tile=h('span',{className:'tile'}); if(a&&a.poster)tile.append(h('img',{src:a.poster,alt:'',loading:'lazy'})); else tile.append(h('span',{className:'art',textContent:title,ariaHidden:'true'}));
