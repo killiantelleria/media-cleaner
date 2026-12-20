@@ -2,6 +2,34 @@
 
 All notable changes to this project are listed here, in the style of [Keep a Changelog](https://keepachangelog.com).
 
+## [1.2.0] - 2026-12-20
+
+### Added
+- A poster-card library for TV shows, Movies and Junk, with a one-tick "Select all safe" and a "Select by what is wrong" Filters popover (kinds with live counts; risky kinds are never selected for you).
+- Sorting: Safe junk first, Largest first, Name A-Z.
+- Shift-click ranges and keyboard selection (arrows, Space, Shift+Arrow, Ctrl+A, Esc).
+- A detail drawer with one-line reasons for each file, a "Keep this copy" choice for duplicate pairs (it starts at "Keep both (decide later)"), TV seasons, and previous/next arrows.
+- A persistent Undo banner after Move to Junk and Keep.
+- Junk as a poster grid with days-left badges that count down live, and an urgent band for titles that will be deleted soon.
+- The left menu can collapse to a slim rail, and on phones it becomes a slide-out menu with a menu button.
+- A search bar at the top.
+- Organise restyled, with collections, per-film ticks and a clear Last move / Undo card.
+
+### Changed
+- Organise now starts with nothing ticked. Before, it ticked every movable film for you.
+- Organise failures and partly finished moves now say so clearly, and the page is locked while a move runs.
+- The Junk "Delete for good" button is now "Delete all junk (N files)...", and its dialog says it deletes everything in Junk, not only the ticked titles.
+- Days-left in Junk never promises more time than the auto-purge allows (the server now also sends the exact moved-to-Junk time).
+- Long-lasting notices can be dismissed.
+- Requests and Settings are restyled into cards (same settings, same buttons).
+- Settings password boxes ask the browser not to autofill, and are cleared as soon as a save succeeds.
+- The front-end code is split into app/ui/ files (no change in behaviour).
+- The test server queue was enlarged, so many test runs at once no longer fail at random.
+- Not included: TV shows in Organise (planned).
+
+### Upgrading
+Nothing to do. The connections file and your settings carry over. The Junk list has one new optional field (the exact time).
+
 ## [1.1.1] - 2026-12-20
 
 ### Changed
