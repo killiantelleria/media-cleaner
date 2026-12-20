@@ -94,20 +94,38 @@ def t_mcux3_3_ac5(b):   # Move F files to Junk and Keep post what 1.1.1 posted
 
 def jf(g, rel, size=2 * 10**6): return {**fl("tv", g, rel, size, "junked"), "lib": "tv"}
 JUNK = [jf("Show A", "S01/old.nfo"), jf("Show A", "S01/a.txt"), jf("Show A", "S02/b.nfo"), jf("Show B", "S01/c.nfo"), jf("Show B", "S01/d.nfo")]
-def t_mcux3_3_ac6(b):   # Junk: a card tick selects every file; Restore F files and Delete for good...
+def t_mcux3_3_ac6(b):   # Junk: a card tick selects every file; Restore F files; Delete all junk (N files)... sits apart
     p = open_page(b, 1280, junk=JUNK); goto(p, "Junk"); p.wait_for_selector(".poster")
     assert picked(p) == [] and not bar_visible(p)
     tick(p, "Show A"); assert picked(p) == sorted("junk:" + f["path"] for f in JUNK if f["group"] == "Show A") and card(p, "Show A").locator(".pick input").is_checked()
     assert p.inner_text("#bar b") == "1 selected" and p.locator("#bar button.primary").inner_text().strip() == "Restore 3 files"
-    assert p.locator("#bar button:text-is('Delete for good...')").count() == 1 and p.locator("#bar button:text-is('Keep')").count() == 0 and p.locator("#bar button:has-text('Move')").count() == 0
+    assert p.locator("#bar button:text-is('Delete all junk (5 files)...')").count() == 1 and p.locator("#bar button:text-is('Keep')").count() == 0 and p.locator("#bar button:has-text('Move')").count() == 0
     p.click("#bar button.primary")
     for _ in range(40):
         if posted("/api/restore"): break
         p.wait_for_timeout(100)
     assert [sorted(x["paths"]) for x in posted("/api/restore")] == [paths(JUNK, ["Show A"])], posted("/api/restore")
-    p = open_page(b, 1280, junk=JUNK); goto(p, "Junk"); p.wait_for_selector(".poster"); tick(p, "Show B")
-    p.click("#bar button:text-is('Delete for good...')"); p.wait_for_selector("#modal.show")
-    assert "for good?" in p.inner_text("#modal") and p.locator("#modal input[placeholder='Type DELETE to confirm']").count() == 1; p.click("#modal button:text-is('Cancel')")
+
+def t_mcux3_3_junk_delete_all(b):   # the button says it deletes ALL of Junk (whole-Junk count, not the selection), is set apart, and posts /api/delete {}
+    p = open_page(b, 1280, junk=JUNK); goto(p, "Junk"); p.wait_for_selector(".poster"); tick(p, "Show B")   # 1 of 2 titles, 2 of 5 files
+    d = p.locator("#bar button.danger"); assert d.inner_text().strip() == "Delete all junk (5 files)...", d.inner_text()
+    assert d.get_attribute("title") == "Deletes everything in Junk, not only the titles you ticked" and p.locator("#bar button.primary").inner_text().strip() == "Restore 2 files"
+    a, r = d.bounding_box(), p.locator("#bar button.primary").bounding_box(); assert r["x"] - (a["x"] + a["width"]) >= 16, (a, r)   # a gap or divider between them
+    d.click(); p.wait_for_selector("#modal.show"); assert "5 files for good?" in p.inner_text("#modal")
+    p.fill("#modal input", "DELETE"); p.click("#modal button.danger")
+    for _ in range(40):
+        if posted("/api/delete"): break
+        p.wait_for_timeout(100)
+    assert posted("/api/delete") == [{}], posted("/api/delete")
+
+def t_mcux3_3_focus_and_opts(b):   # Select all (strip and bar) keeps keyboard focus; a redraw from art keeps badge/meta opts
+    p = open_page(b, 1280, tv=MANY)
+    p.focus("#strip button"); p.keyboard.press("Enter"); assert p.evaluate("document.activeElement.closest('#strip')!==null&&document.activeElement.tagName==='BUTTON'") and picked(p), "strip button keeps focus"
+    p.keyboard.press("Enter"); assert p.evaluate("document.activeElement.closest('#strip')!==null"), "and again"
+    p.click("#bar button[aria-label='Clear selection']"); tick(p, "T01"); tick(p, "T02")
+    p.focus("#bar button:text-is('Select all 9')"); p.keyboard.press("Enter")
+    assert p.evaluate("document.activeElement.closest('#bar')!==null&&document.activeElement.textContent==='All 9 selected'"), p.evaluate("document.activeElement.outerHTML")
+    p.evaluate("renderGrid(viewGroups(),{badge:'2 d'}); redrawNow()"); assert p.locator(".poster .timer").count() == 10 and "2 d" in card(p, "T01").inner_text()
 
 def t_mcux3_3_ac7(b):   # card text, no-poster look, phone layout, hit areas, white text on a dark fade
     mv = [fl("movies", "Film One", "Film One.txt", 4 * 10**6, "junk"), fl("movies", "Film One", "Film One.png", 3 * 10**6, "image"), fl("movies", "Film Two", "Film Two.avi", 10**9, "other")]
