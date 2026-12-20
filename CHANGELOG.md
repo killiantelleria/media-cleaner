@@ -14,6 +14,9 @@ All notable changes to this project are listed here, in the style of [Keep a Cha
 - The left menu can collapse to a slim rail, and on phones it becomes a slide-out menu with a menu button.
 - A search bar at the top.
 - Organise restyled, with collections, per-film ticks and a clear Last move / Undo card.
+- "Clean now" (Settings > Cleaning) now shows what will happen before it runs: how many files move to Junk, and how many files already in Junk are past the "delete after N days" limit and will be deleted for good (you must type DELETE if any). If more files became due while the dialog was open, the run stops and asks you to open it again. The result message says how many moved and how many were deleted.
+- Hidden picks: if you tick files and then search or filter so some ticked files are out of sight, the bar and the Move, Keep and Restore dialogs say how many are hidden.
+- Back, Forward and reload now keep you on the page you were on (each page has its own address, like #movies). Changing page closes any open confirmation dialog.
 
 ### Changed
 - Organise now starts with nothing ticked. Before, it ticked every movable film for you.
@@ -26,6 +29,20 @@ All notable changes to this project are listed here, in the style of [Keep a Cha
 - The front-end code is split into app/ui/ files (no change in behaviour).
 - The test server queue was enlarged, so many test runs at once no longer fail at random.
 - Not included: TV shows in Organise (planned).
+- Confirmation dialogs trap keyboard focus, give it back when closed, and start on Cancel.
+- The Shift+Arrow range now behaves like shift-click.
+- The drawer header shows both years when one card holds two films with the same title.
+- Organise says plainly when a film is still left in a shared folder or cannot be moved.
+- Posters that fail to load fall back to the plain tile.
+- Selected cards no longer cut the size text.
+- The footer credit line is easier to read.
+- Wording fixes: "Move to Junk" and "Keep"; "1 file" instead of "1 files"; a clear sentence for the suggested copy to keep.
+
+### Known limits
+- Editing ticks in the drawer in the middle of a Shift+Arrow run can bring back a tick you removed.
+- Typing your own address hash can confuse the Back button.
+- The Requests badge colour was not re-measured on the real server theme.
+- Checked on a test library and test server, not on real posters or a touch phone.
 
 ### Upgrading
 Nothing to do. The connections file and your settings carry over. The Junk list has one new optional field (the exact time).
