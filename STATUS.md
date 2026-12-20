@@ -1,0 +1,37 @@
+# STATUS — MCUX3-5 (drawer: reasons per file, duplicate keep radio, TV seasons, prev/next)
+Updated: 2026-12-20 · sha: see git log
+
+## Goal
+Implement ticket MCUX3-5 (FR-8, FR-9, FR-10, FR-17) in app/ui/drawer.js, app/ui/drawer.css, tests/test_ui_drawer.py only. Done-check: AC-1..AC-6 pass in tests/test_ui_drawer.py and the whole page suite stays green.
+
+## Done
+- tests written first, all red (see TDD evidence)
+
+## In progress
+- drawer.js / drawer.css rewrite
+
+## Next step
+Make tests/test_ui_drawer.py green, then run the whole suite and take the screenshots.
+
+## Files touched
+- tests/test_ui_drawer.py: new, one test per AC (+ parts/junk)
+- app/ui/drawer.js, app/ui/drawer.css: owned, rewritten
+- must not touch: every other file under app/ and README.md, CHANGELOG.md
+
+## How to resume
+1. cd C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/lanes/MCUX3-5; git log --oneline -10; git status
+2. UI_TEST_PORT=8798 C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCB-1/pw/Scripts/python.exe tests/test_ui.py (all page tests); no other server is needed
+3. no known traps
+
+## TDD evidence
+- AC-1 reasons (spec 5)  RED: tests/test_ui.py t_mcux3_5_ac1 -> FAIL AssertionError (no .why rows, reasonFor missing)
+- AC-2 drawer follows the card  RED: t_mcux3_5_ac2 -> FAIL TimeoutError (no .dsum box)
+- AC-3 duplicate radio  RED: t_mcux3_5_ac3 -> FAIL AssertionError (no radio group)
+- AC-4 i of N, prev/next  RED: t_mcux3_5_ac4 -> FAIL TimeoutError (no .dpos)
+- AC-5 TV seasons  RED: t_mcux3_5_ac5 -> FAIL AssertionError (no .season)
+- AC-6 footer, phone sheet, focus  RED: t_mcux3_5_ac6 -> FAIL AssertionError
+- extra parts/junk  RED: t_mcux3_5_parts_and_junk -> FAIL AssertionError
+
+## Cleanup owed
+- scratch: C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCUX3-5 (screenshots and a runner, outside the repo)
+- no servers left running
