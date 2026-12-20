@@ -24,8 +24,9 @@ def t_ac8(b):
         p.click(TABBAR + ":text-is('%s')" % tab); p.wait_for_selector(".panel"); assert not leaks(), "a key-shaped value from /api/all is rendered on " + tab
     goto(p, "Requests"); p.wait_for_selector(".rrow"); assert not leaks(), "key rendered on Requests"
     # the library pages still work: pick, clean dialog, back
-    goto(p, "TV shows"); p.wait_for_selector(".poster"); assert p.locator(".poster").count() == 2 and "3 ticked" in p.inner_text("#bar")
-    p.click("#bar button:text-is('Untick all')"); assert "0 ticked" in p.inner_text("#bar"); p.click("#bar button:text-is('Tick all 3')"); p.click("#bar button.primary"); p.wait_for_selector("#modal.show")
+    goto(p, "TV shows"); p.wait_for_selector(".poster"); assert p.locator(".poster").count() == 2 and not p.locator("#bar").is_visible() and p.evaluate("picked.size") == 0   # MCUX3-3: nothing is ticked on open
+    p.click("#strip button:text-is('Select all safe (2)')"); assert "3 files" in p.inner_text("#bar"); p.click("#bar button[aria-label='Clear selection']"); assert not p.locator("#bar").is_visible()
+    p.click("#strip button:text-is('Select all safe (2)')"); p.click("#bar button.primary"); p.wait_for_selector("#modal.show")
     assert "Move 3 files to Junk?" in p.inner_text("#modal"); p.click("#modal button:text-is('Cancel')")
     p.click(".poster .open >> nth=0"); p.wait_for_selector("#drawer.show"); p.click("#drawer button:text-is('Close')")
     goto(p, "Junk"); assert "Junk is empty" in p.inner_text("#content")
