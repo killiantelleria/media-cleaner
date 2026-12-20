@@ -24,3 +24,5 @@
  .org .obar{left:0;flex-wrap:wrap;gap:8px;padding:10px 14px calc(10px + env(safe-area-inset-bottom))}
  .org .osum{flex:1 1 0}.org .osum b,.org .osum span{display:block;font-size:12px}.org .osum b{font-size:16px}
  .org .obar .primary{flex:1 1 100%;order:3;min-height:48px;font-size:16px}}
+.org .btn[aria-disabled=true]{opacity:.5;cursor:default}.org .btn[aria-disabled=true]:hover{background:var(--surface)}
+body:has(.org .obar) .toast{bottom:calc(var(--obarh,72px) + 20px)}

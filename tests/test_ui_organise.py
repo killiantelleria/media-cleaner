@@ -96,6 +96,8 @@ def t_mcux3_9_ac4(b):   # phone: no small hit areas, no short controls, no sidew
 
 # ---- fix round (independent review of 86a5ccd): errors, in-flight lock, partial results, silent refresh, plan check, keyboard focus, plurals, hostile names, Esc ----
 UNSURE = "Could not confirm the result. Reload Organise to see the current state."
+def forgive(p):   # the browser logs every refused or non-2xx request as a console error; the runner fails the run on any, so drop the ones these tests provoke on purpose
+    p.wait_for_timeout(150); CONSOLE_ERRORS[:] = [m for m in CONSOLE_ERRORS if "Failed to load resource" not in m]
 def gets(p, name): return sum(1 for m, n in p.reqs if m == "GET" and n == name)
 def toast_text(p): p.wait_for_selector("#toast.show"); return p.inner_text("#toast")
 def toast_stays(p):   # a stay=true toast has no timer: fast-forward the page clock past the 6 s of an ordinary toast
@@ -127,7 +129,9 @@ def t_mcux3_9_fix_errors(b):   # a failed POST (network, non-JSON, 403) says so,
         assert toast_stays(p), how + ": the error toast stays"
         assert bar_clear_of_toast(p), (how, "toast over the bar")
         assert move_btn(p).is_enabled() and len(ticked(p)) == 3 and p.locator(".org .opt input:enabled").count() == 8, (how, "controls back, selection kept")
-        assert gets(p, "split") == g, "no refresh after an unconfirmed result"
+        assert gets(p, "split") == g, "no refresh after an unconfirmed result"; forgive(p)
+    p = org(b, 390); p.clock.install(); pick3(p); answer(p, "split", abort=True); confirm(p); toast_text(p); assert toast_stays(p) and bar_clear_of_toast(p) and no_h_scroll(p), "phone: the toast rides above the bar"
+    forgive(p)
     for how in ("abort", "text", "403"):
         p = org(b, 1280); p.clock.install(); u = p.get_by_role("button", name="Undo the last move")
         if how == "abort": answer(p, "split-undo", abort=True)
@@ -135,6 +139,7 @@ def t_mcux3_9_fix_errors(b):   # a failed POST (network, non-JSON, 403) says so,
         else: answer(p, "split-undo", status=403, body={"error": "forbidden"})
         u.click(); assert toast_text(p) == UNSURE, (how, toast_text(p)); assert toast_stays(p)
         assert u.is_enabled(), "Undo is usable again"
+        forgive(p)
 
 def t_mcux3_9_fix_inflight(b):   # while a Move or Undo runs: ticks, Select all, Clear, Move, Undo are locked, the bar says what is happening, nothing posts twice
     HOLD = "()=>{const f0=window.fetch.bind(window); window.__held=[]; window.fetch=(u,i)=>(i&&i.method==='POST'&&/api\\/split/.test(String(u)))?new Promise(res=>window.__held.push(()=>res(f0(u,i)))):f0(u,i)}"
@@ -170,13 +175,13 @@ def t_mcux3_9_fix_refresh(b):   # after a move: toast first, one silent refresh 
     assert p.get_by_role("button", name="Undo the last move").is_enabled() and move_btn(p).is_disabled() and not p.errors
     p = org(b, 1280); p.clock.install(); moves_ok(p); pick3(p); p.route("**/api/all", lambda r: r.abort()); confirm(p)
     t = toast_text(p); assert t.startswith("3 films moved") and "could not refresh" in t.lower() and "Reload Organise" in t, t; assert toast_stays(p)
-    assert p.locator(".org .opt input:enabled").count() == 0, "the stale plan stays locked"
+    assert p.locator(".org .opt input:enabled").count() == 0, "the stale plan stays locked"; forgive(p)
 
 def plan_reply(status, body): return lambda r: r.fulfill(status=status, content_type="application/json", body=json.dumps(body))
 def t_mcux3_9_fix_plan_check(b):   # a plan reply that is not a plan (error body, 500) is an error message, not a broken page
     for status, body in ((200, {"error": "nope"}), (500, {"items": []}), (200, [1, 2])):
         p = open_page(b, 1280); p.route("**/api/split", plan_reply(status, body))
-        goto(p, "Organise"); p.wait_for_selector("#content .empty:has-text('The plan did not load')"); assert p.locator(".org").count() == 0 and not p.errors, (status, p.errors)
+        goto(p, "Organise"); p.wait_for_selector("#content .empty:has-text('The plan did not load')"); assert p.locator(".org").count() == 0 and not p.errors, (status, p.errors); forgive(p)
 
 def t_mcux3_9_fix_focus(b):   # Select all and Clear keep keyboard focus when they become inactive (aria-disabled, not disabled)
     p = org(b, 1280); p.click(".org .obar button:has-text('Select all 8')")
