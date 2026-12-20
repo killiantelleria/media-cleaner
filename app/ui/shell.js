@@ -19,13 +19,14 @@ function renderNav(){
  const list=h('nav',{className:'mitems'}); list.setAttribute('aria-label','Pages');
  [['tv','TV shows'],['movies','Movies'],['junk','Junk']].forEach(([k,t])=>item(k,t,k,files.filter(f=>k==='junk'?f.junked:(!f.junked&&f.lib===k)).length));
  item('organise','Organise','folder'); if(seerrInfo.set)item('requests','Requests','req',seerrInfo.failed>0?seerrInfo.failed:null,true); item('settings','Settings','gear');
- const head=h('div',{className:'sidehead'},h('span',{textContent:'Media Cleaner'})), x=btn('close','Close menu','mbtn',()=>setMenu(false,true)); x.id='menuclose'; x.innerHTML=msvg('x'); head.append(x);
- const col=btn('collapse','Collapse menu','ncol',()=>{rail=!rail; try{rail?localStorage.setItem('mc-menu','rail'):localStorage.removeItem('mc-menu')}catch(e){} col.setAttribute('aria-pressed',rail); menuW()});
- col.setAttribute('aria-pressed',rail); col.innerHTML=msvg('panel')+'<span>Collapse menu</span>';
+ const head=h('div',{className:'sidehead'},h('span',{textContent:'Media Cleaner'})), x=btn('close','Close menu','mbtn',()=>setMenu(false,true)); x.id='menuclose'; x.innerHTML=msvg('x');
+ // MC-UX-3.1: the collapse control is a small icon in the header (not a row under the pages, where it read as one more page). Name and tooltip follow the state.
+ const col=btn('collapse','','cbtn',()=>{rail=!rail; try{rail?localStorage.setItem('mc-menu','rail'):localStorage.removeItem('mc-menu')}catch(e){} paint(); menuW()}), paint=()=>{const t=rail?'Expand menu':'Collapse menu'; col.setAttribute('aria-label',t); col.title=t; col.setAttribute('aria-pressed',rail)};
+ paint(); col.innerHTML=msvg('panel'); head.append(col,x);
  const pct=disk.total?Math.round(100*disk.used/disk.total):0, ver=versionInfo&&versionInfo.number?'Version '+versionInfo.number:'Version unknown';
  const foot=h('div',{className:'mfoot'}); foot.innerHTML='<div class="disk"><div class="dt"><span class="lbl">Media disk</span><span class="lbl">'+pct+' %</span></div><div class="meter" role="img" aria-label="'+pct+' percent of the media disk is used"><i style="width:'+pct+'%"></i></div><div class="ds">'+pct+' % used · '+((disk.total-disk.used)/1e12).toFixed(1)+' TB free</div></div><div class="ver">'+msvg('drive')+'<span class="lbl"><b>Media Cleaner</b><span></span></span></div>';
  foot.querySelector('.ver .lbl span').textContent=ver; foot.querySelector('.ver').title='Media Cleaner '+ver;
- nav.append(head,list,col,foot); if(fk){const k=nav.querySelector('[data-k="'+fk+'"]'); if(k)k.focus()}
+ nav.append(head,list,foot); if(fk){const k=nav.querySelector('[data-k="'+fk+'"]'); if(k)k.focus()}
 }
 // page header: extra buttons first, then Update Plex (only when Plex is set up, and only on the pages you open: TV shows, Movies, Junk, Organise), right next to the title
 function actions(...extra){
