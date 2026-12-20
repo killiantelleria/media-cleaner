@@ -1,1 +1,26 @@
-/* organise.css: the Organise page (MCUX3-9). Empty in R0: Organise uses .panel and .opt from pages.css. */
+/* organise.css: the Organise page (MCUX3-9). Everything is scoped under .org (pages.css belongs to MCUX3-10, so these rules out-rank .panel and .opt there by specificity). Tokens only. */
+.org.panel{max-width:none;margin-bottom:96px}
+.org .sub{margin:0 0 16px;font-size:13px}
+.org .onote{display:flex;align-items:center;gap:14px;padding:12px 14px;margin:0 0 16px;border:1px solid var(--line);background:var(--surface);border-radius:var(--r3)}
+.org .onote>div{flex:1;min-width:0}.org .onote b{display:block;font-size:14px}.org .onote small{display:block;color:var(--muted);font-size:12px}
+.org .ogrp{border:1px solid var(--line);background:var(--surface);border-radius:var(--r3);margin:0 0 16px;overflow:hidden}
+.org .ogrp header{display:flex;align-items:center;gap:12px;min-height:56px;padding:0 14px;border-bottom:1px solid var(--line)}
+.org .ogrp h3{font-size:14px;font-weight:600;margin:0;padding:0;border:0}.org .ogrp header small{color:var(--muted);font-size:12px}
+.org .otick{display:grid;place-items:center;width:44px;height:44px;margin:0 -8px 0 -10px;cursor:pointer;flex:none}
+.org .oflag{margin-left:auto;display:inline-flex;align-items:center;height:22px;padding:0 8px;border:1px solid var(--warning);color:var(--warning);border-radius:99px;font-size:11px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;white-space:nowrap}
+.org .opt{display:flex;align-items:center;gap:14px;min-height:64px;padding:8px 14px;border-bottom:1px solid var(--line);cursor:pointer}
+.org .opt:last-child{border-bottom:0}.org .opt>div{flex:1;min-width:0}.org .opt b{display:block;font-size:14px}
+.org .opt small{display:block;color:var(--muted);font-size:12px;overflow-wrap:anywhere}.org .opt small.blk{color:var(--warning);margin-top:2px}
+.org .opt .osz{flex:none;white-space:nowrap}.org .opt:has(input:disabled){cursor:default}
+.org .opt.sel{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent)}
+.org .obar{z-index:4;position:fixed;left:var(--menu-w,248px);right:0;bottom:0;display:flex;align-items:center;gap:10px;padding:12px 32px calc(12px + env(safe-area-inset-bottom));background:var(--surface);border-top:1px solid var(--line);box-shadow:0 -8px 24px rgb(var(--rgb-ink)/.08)}
+.org .osum{flex:1;min-width:0}.org .osum b{font-size:16px;color:var(--ink)}.org .osum span{color:var(--muted)}
+.org .oclr{width:44px;padding:0}.org .btn svg{width:18px;height:18px;flex:none}
+@media(max-width:760px){
+ .org.panel{margin-bottom:150px}
+ .org .onote{flex-wrap:wrap}.org .onote .btn{flex:1 1 100%;min-height:44px}
+ .org .ogrp header{flex-wrap:wrap;gap:0 12px;padding:6px 14px}.org .ogrp h3{overflow-wrap:anywhere}.org .ogrp header small{white-space:nowrap}.org .oflag{margin:0 0 8px auto}
+ .org .opt{flex-wrap:wrap;align-items:flex-start;padding:10px 14px}.org .opt .osz{flex:1 1 100%;padding-left:36px}
+ .org .obar{left:0;flex-wrap:wrap;gap:8px;padding:10px 14px calc(10px + env(safe-area-inset-bottom))}
+ .org .osum{flex:1 1 0}.org .osum b,.org .osum span{display:block;font-size:12px}.org .osum b{font-size:16px}
+ .org .obar .primary{flex:1 1 100%;order:3;min-height:48px;font-size:16px}}

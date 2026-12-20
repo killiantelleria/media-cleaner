@@ -25,7 +25,7 @@ def org(b, w, undo=UNDO, plan=PLAN, **state):   # open the page on the Organise 
     p = open_page(b, w, **state); body = json.dumps({"items": plan, "undo": undo})
     p.route("**/api/split", lambda r: r.fulfill(status=200, content_type="application/json", body=body) if r.request.method == "GET" else r.continue_())
     p.on("dialog", lambda d: (_ for _ in ()).throw(AssertionError("a native dialog opened: " + d.message)))   # the native confirm() is gone
-    goto(p, "Organise"); p.wait_for_selector("#content .opt"); return p
+    goto(p, "Organise"); p.wait_for_selector("#content .opt, #content .empty:has-text('Nothing to organise')"); return p
 def box(page, sel): return page.locator(sel).bounding_box()
 def ticked(p): return p.eval_on_selector_all(".org .opt input:checked", "els=>els.map(e=>e.ariaLabel)")
 def move_btn(p): return p.locator(".org .obar .btn.primary")
@@ -66,14 +66,14 @@ def t_mcux3_9_ac2(b):   # ticks per film and per collection, the button count, t
     assert not p.errors, p.errors
 
 def t_mcux3_9_ac3(b):   # Undo the last move posts /api/split-undo; read-only disables both buttons
-    p = org(b, 1280); u = p.locator(".org button:text-is('Undo the last move')"); assert u.is_visible() and u.is_enabled()
+    p = org(b, 1280); u = p.get_by_role("button", name="Undo the last move"); assert u.is_visible() and u.is_enabled()
     t = p.inner_text(".org"); assert "12 Dec 2026 10:15" in t and "11 files" in t, t
     u.click(); p.wait_for_timeout(400)
     assert posted("/api/split-undo") == [{}], posted("/api/split-undo")
     assert p.locator(".org .opt").count() == 9, "the plan is shown again after the undo"
-    p = org(b, 1280, undo=None); assert p.locator(".org button:text-is('Undo the last move')").count() == 0, "no undo record, no button"
+    p = org(b, 1280, undo=None); assert p.get_by_role("button", name="Undo the last move").count() == 0, "no undo record, no button"
     p = org(b, 390, readOnly=True); assert "preview" in p.inner_text("#title")
-    assert p.locator(".org button:text-is('Undo the last move')").is_disabled() and move_btn(p).is_disabled()
+    assert p.get_by_role("button", name="Undo the last move").is_disabled() and move_btn(p).is_disabled()
     clear(p); p.check(".org input[aria-label='Ember Saga: Ash (2009)']"); assert move_btn(p).is_disabled(), "preview: Move stays disabled even with films ticked"
     n = len(S["calls"]); move_btn(p).click(force=True); p.wait_for_timeout(200); assert len(S["calls"]) == n and not p.locator("#modal.show").count()
     assert not p.errors
@@ -86,7 +86,7 @@ def t_mcux3_9_ac4(b):   # phone: no small hit areas, no short controls, no sidew
             if w == 390: assert not short_controls(p), (name, short_controls(p))   # the 44 px rule is for phones; the desktop Update Plex button is 36 px as everywhere
             assert no_h_scroll(p), (name, w)
             p.evaluate("window.scrollTo(0, document.body.scrollHeight)"); p.wait_for_timeout(150)
-            last, bar = box(p, ".org .ogrp:last-child"), box(p, ".org .obar"); assert last["y"] + last["height"] <= bar["y"] + 1, (name, w, "last card under the bar", last, bar)
+            last, bar = box(p, ".org .ogrp >> nth=-1"), box(p, ".org .obar"); assert last["y"] + last["height"] <= bar["y"] + 1, (name, w, "last card under the bar", last, bar)
             assert bar["y"] + bar["height"] <= p.evaluate("innerHeight") + 1 and (w == 390 or bar["x"] >= p.evaluate("document.getElementById('nav').getBoundingClientRect().right") - 1), (name, w, bar)
-            assert p.locator(".org .obar .btn.primary").bounding_box()["height"] >= 43.5
+            if w == 390: assert p.locator(".org .obar .btn.primary").bounding_box()["height"] >= 43.5
     p = org(b, 390, plan=[], undo=None); assert "Every film already has its own folder" in p.inner_text("#content") and p.locator(".org .obar").count() == 0 and no_h_scroll(p)
