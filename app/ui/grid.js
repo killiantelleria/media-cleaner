@@ -16,13 +16,23 @@ const seasonNo=f=>{const m=f.name.includes('/')&&/^(?:season\s*(\d+)|s(\d{1,2}))
 function cardMeta(list){   // "3 seasons · 2.8 GB" on TV, "3 files · 2.8 GB" on Movies
  const n=libOf(list[0])==='tv'?new Set(list.map(seasonNo).filter(s=>s!==null)).size:0;
  return (n?nf(n,'season'):nf(list.length,'file'))+' · '+sz(total(list))}
+// "3 seasons · 2.8 GB": the line breaks only after the dot, never inside "2.8 GB" or "under 1 MB", and nothing is cut off
+function metaText(meta,risky){
+ const parts=meta.split(' · '), t=h('span',{className:'mt'},...(risky?[]:[h('i',{className:'pdot'})]));
+ parts.forEach((s,i)=>{if(i)t.append(' '); t.append(h('span',{className:'ms',textContent:i<parts.length-1?s+' ·':s}))}); return t}
+// the card face: the poster, or the gradient with the title in letters when there is no poster or the file is not an image (the bad URL is remembered, so redraws do not ask for it again)
+const badArt=new Set();
+function artFace(a,title){
+ const letters=()=>h('span',{className:'art',textContent:title,ariaHidden:'true'});
+ if(!(a&&a.poster)||badArt.has(a.poster))return letters();
+ const im=h('img',{src:a.poster,alt:'',loading:'lazy'}); im.onerror=()=>{badArt.add(a.poster); im.onerror=null; im.replaceWith(letters())}; return im}
 // opts: badge (text or fn(name,list), e.g. "2 d" on Junk), meta (text or fn). On Junk every file counts as safe through tab (safeHere); there is no allSafe option
 function posterCard(name,list,opts={}){
  const card=h('div',{className:'poster'}); card.dataset.group=name; card.style.setProperty('--h',hue(name));   // the stamp keys.js resolves a card to its files by
  const a=artFor(list[0]), title=(a&&a.title)||name, risky=list.filter(f=>!safeHere(f)).length, review=SEL.stateOf(list)==='review';
  const val=v=>typeof v==='function'?v(name,list):v, meta=val(opts.meta)||cardMeta(list), badge=val(opts.badge);
- const tile=h('span',{className:'tile'}); if(a&&a.poster)tile.append(h('img',{src:a.poster,alt:'',loading:'lazy'})); else tile.append(h('span',{className:'art',textContent:title,ariaHidden:'true'}));
- const chip=h('span',{className:'chip'}), mrow=h('span',{className:'pmeta'},...(risky?[]:[h('i',{className:'pdot'})]),meta,chip);
+ const tile=h('span',{className:'tile'}); tile.append(artFace(a,title));
+ const chip=h('span',{className:'chip'}), mrow=h('span',{className:'pmeta'},metaText(meta,risky),chip);
  const shade=h('span',{className:'shade'},h('span',{className:'ptitle',textContent:title}),mrow,...(risky?[h('span',{className:'pmeta w',textContent:risky+' need your choice'})]:[]));
  const mark=h('span',{className:badge?'timer':'rmark '+(risky?'warn':'ok'),title:risky?'Has files you must choose':'Only safe junk',textContent:badge||''}); if(!badge)mark.innerHTML=gsvg(risky?'warn':'shield');
  card.append(tile,h('button',{className:'open',ariaLabel:'Open '+title+': '+meta,onclick:()=>openDrawer(name)}),shade,mark);
