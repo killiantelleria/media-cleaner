@@ -30,22 +30,24 @@ function connButtons(){
   h('button',{className:'btn',textContent:'Test Plex',onclick:async()=>{const r=await post('plex-test',{plexUrl:cv('plexUrl'),plexToken:cv('plexToken')}); toast(r.errors.length?r.errors[0]:'Plex works: '+r.libraries+' libraries')}})]}
 const purgeNote=d=>d>0?' Files that have been in Junk for more than '+d+' days are deleted for good at each run.':'';
 let cleaning=false;
-async function runClean(){   // the saved settings run; the toast says what moved and, when the purge is on, what was deleted from Junk
+async function runClean(expect){   // the saved settings run; expect = the deletions the dialog showed (the server refuses the run if more are due now); the toast says what moved and what was deleted from Junk
  if(cleaning)return; cleaning=true; toast('Working...',null,true); let r;
- try{r=await api('run',{})}catch(e){cleaning=false; return toast('That did not work: '+e.message)}
+ try{r=await api('run',{expectDeletes:expect})}catch(e){cleaning=false; return toast('That did not work: '+e.message)}
  cleaning=false; const msg=(r.errors||[])[0]||r.error||'', done=Number(r.done)||0, del=Number(r.deleted)||0;
+ if(r.stale){toast(msg,null,true); try{await load(true)}catch(e){render()} return}   // nothing was done: the note stays until dismissed
  toast((del?done+' moved to Junk, '+del+' deleted from Junk':msg?done+' moved to Junk':done+' files moved to Junk')+(msg?'. '+msg:''));
  try{await load(true)}catch(e){render()}}
 async function askRunClean(){   // the dialog says what this run will do, counted by the server with the saved settings (GET api/clean-preview)
  const tail=dirty?', not the changes you have not saved yet.':'.';
- if(readOnly)return modal('Clean all low-risk files now?','They are moved to Junk and can be restored. The saved settings are used'+tail,'Clean now','primary',runClean);
+ if(readOnly)return modal('Clean all low-risk files now?','They are moved to Junk and can be restored. The saved settings are used'+tail,'Clean now','primary',()=>runClean());
  toast('Checking what would be cleaned...',null,true); let pv;
  try{const res=await fetch('api/clean-preview'); pv=await res.json(); if(!res.ok||typeof pv.moves!=='number'||typeof pv.deletes!=='number')throw new Error('not a count')}
  catch(e){return toast('Could not check what would be cleaned. Try again in a moment.')}
  $('toast').classList.remove('show');
- if(!pv.deletes)return modal('Clean all low-risk files now?','They are moved to Junk and can be restored. The saved settings are used'+tail,'Clean now','primary',runClean);
+ if(!pv.deletes&&pv.overLimit)return modal('Clean all low-risk files now?','This run will stop: '+pv.overLimit+' files is over the limit of '+pv.limit+', so nothing is moved to Junk. Check the list by hand, or raise the limit under Safety. The saved settings are used'+tail,'Clean now','primary',()=>runClean(0));
+ if(!pv.deletes)return modal('Clean all low-risk files now?','They are moved to Junk and can be restored. The saved settings are used'+tail,'Clean now','primary',()=>runClean(0));
  const mv=pv.overLimit?'Nothing will be moved to Junk: '+pv.overLimit+' files is over the limit of '+pv.limit+'.':pv.moves?nf(pv.moves,'file')+' will be moved to Junk and can be restored.':'Nothing will be moved to Junk.';
- modal('Clean all low-risk files now?',mv+' '+nf(pv.deletes,'file')+' will be deleted for good: '+(pv.deletes===1?'it has':'they have')+' been in Junk for more than '+pv.purgeDays+' days ('+sz(pv.deleteSize)+'). This cannot be undone. The saved settings are used'+tail,'Clean and delete','danger',runClean,'DELETE')}
+ modal('Clean all low-risk files now?',mv+' '+nf(pv.deletes,'file')+' will be deleted for good: '+(pv.deletes===1?'it has':'they have')+' been in Junk for more than '+pv.purgeDays+' days ('+sz(pv.deleteSize)+'). This cannot be undone. The saved settings are used'+tail,'Clean and delete','danger',()=>runClean(pv.deletes),'DELETE')}
 function cleaningTab(s,p){
  p.append(h('h3',{textContent:'Low risk: ticked for you and allowed on the schedule'}));
  Object.entries(HELP).forEach(([k,[title,text]])=>{p.append(toggle(s.low[k],v=>s.low[k]=v,title,text,(k==='extra'||k==='other')?'high risk by default':''))});
