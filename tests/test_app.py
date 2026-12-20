@@ -38,6 +38,9 @@ assert all(j["junked"] == today for j in junk), [(j["path"], j.get("junked")) fo
 mk("_junk/media/tv/Old Show/S01/old.txt")   # a junk file written by an older version: no stamp in junked.json
 old = {j["path"]: j for j in app.junk_list()}["media/tv/Old Show/S01/old.txt"]; assert old["junked"] == "", old
 assert {j["junked"] for j in app.junk_list() if j["path"] != old["path"]} == {today}
+assert old["junkedTs"] == 0 and all(0 < j["junkedTs"] <= time.time() and time.time() - j["junkedTs"] < 600 and isinstance(j["junkedTs"], int) for j in junk), [(j["path"], j.get("junkedTs")) for j in junk]   # the stamp as epoch seconds: the page needs no time zone
+good = app.read_json("junked.json", {}); app.write_json("junked.json", []); bad = {j["path"]: j for j in app.junk_list()}   # a junked.json that is not an object: every item is unknown
+assert bad[old["path"]]["junked"] == "" and all(j["junked"] == "" and j["junkedTs"] == 0 for j in bad.values()), bad; app.write_json("junked.json", good)
 os.remove(os.path.join(d, "_junk/media/tv/Old Show/S01/old.txt")); app.prune(os.path.join(d, "_junk/media/tv/Old Show/S01"), os.path.join(d, "_junk"))
 assert app.restore(["media/tv/Show A/empty one", "media/tv/Show A/extra/junk.url"])["done"] == 2
 assert os.path.isdir(os.path.join(d, "media/tv/Show A/empty one")) and os.path.exists(os.path.join(d, "media/tv/Show A/extra/junk.url"))

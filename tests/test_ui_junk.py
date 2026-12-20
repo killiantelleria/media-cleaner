@@ -5,9 +5,12 @@ import copy, datetime as dt
 import uifake
 from uifake import *
 
-def day(n): return (dt.date.today() - dt.timedelta(days=n)).isoformat()   # the day n days ago, as junk_list() writes it
-def jfile(g, rel, days, lib="tv", size=2 * 10**6):   # a junk item: cat junked, "junked" = the day it was moved ("" = no stamp)
-    return {"path": "media/%s/%s/%s" % (lib, g, rel), "group": g, "year": "", "folder": "S01", "name": rel, "size": size, "cat": "junked", "lib": lib, "junked": "" if days is None else day(days)}
+import time
+def day(n): return (dt.date.today() - dt.timedelta(days=n)).isoformat()   # the day n days ago (the drawer shows the server's date string)
+def jfile(g, rel, days, lib="tv", size=2 * 10**6, off=3600):   # a junk item: cat junked; "junkedTs" = the stamp, `days` days ago plus `off` seconds (an hour past the day boundary, so the floored days left are whole); None = no stamp
+    ts = 0 if days is None else int(time.time() - days * 86400 + off)
+    return {"path": "media/%s/%s/%s" % (lib, g, rel), "group": g, "year": "", "folder": "S01", "name": rel, "size": size, "cat": "junked", "lib": lib,
+            "junked": "" if not ts else dt.date.fromtimestamp(ts).isoformat(), "junkedTs": ts}
 def title(g, days, lib="tv", n=2): return [jfile(g, "S01/f%d.nfo" % i, days, lib) for i in range(n)]
 def stg(n):
     s = copy.deepcopy(fresh()["settings"]); s["purgeDays"] = n; return s
@@ -101,3 +104,28 @@ def t_mcux3_8_ac5(b):   # 390 px: two columns, badges legible on their own backg
     p.click(".poster:first-child .pick"); p.click("#strip button:text-is('Select them')")   # bar and band together: still no small target and no sideways scroll
     assert no_h_scroll(p) and not short_controls(p) and not small_hits(p), (short_controls(p), small_hits(p))
     p.click(".poster:first-child .open"); p.wait_for_selector("#drawer .frow"); assert no_h_scroll(p)
+
+def t_mcux3_8_never_more_than_allowed(b):   # days left are floored from the stamp: 1 day 23 hours left reads "1 d", never "2 d"; due now reads "0 d"
+    junk = [jfile("Almost", "S01/a.nfo", 12, off=-3600), jfile("Exact", "S01/a.nfo", 12, off=3600), jfile("Due", "S01/a.nfo", 14, off=-60), jfile("Fresh", "S01/a.nfo", 0, off=0)]
+    p = junk_page(b, junk); assert titles(p) == ["Due", "Almost", "Exact", "Fresh"] and badges(p) == ["0 d", "1 d", "2 d", "13 d"], (titles(p), badges(p))
+    tip = p.eval_on_selector_all("#content .poster .timer", "els=>els.map(e=>[e.dataset.days,e.title])")
+    assert tip[1] == ["1", "At least 1 day left before it is deleted for good"] and tip[3] == ["13", "At least 13 days left before it is deleted for good"], tip
+    assert band(p).startswith("3 titles are deleted for good in 3 days or less"), band(p)   # Due, Almost and Exact are at 3 days or less; Fresh is not
+
+def t_mcux3_8_time_zones(b):   # the days left do not depend on the browser's time zone (the old date maths did, around midnight)
+    junk = title("Old Show", 12) + title("Mid Show", 11) + title("New Show", 2)
+    for tz in ("Pacific/Kiritimati", "Pacific/Pago_Pago", "UTC"):
+        p = junk_page(b, junk, tz=tz); assert titles(p) == ["Old Show", "Mid Show", "New Show"] and badges(p) == ["2 d", "3 d", "12 d"], (tz, titles(p), badges(p))
+
+def t_mcux3_8_future_stamp(b):   # a stamp in the future (a clock that is off) is unknown: no badge, last place, not in the band
+    junk = title("Zed", 5) + [jfile("Ahead", "S01/a.nfo", -2)] + title("Mid", 11)
+    p = junk_page(b, junk); assert titles(p) == ["Mid", "Zed", "Ahead"] and badges(p) == ["3 d", "9 d", ""], (titles(p), badges(p))
+    assert band(p).startswith("1 title is deleted for good in 3 days or less")
+
+def t_mcux3_8_search_keeps_the_title_age(b):   # a search that matches only a title's NEWER file does not change its badge, order or the band; Select them takes all its files
+    split = [jfile("Split", "S01/old.nfo", 12), jfile("Split", "S01/new.txt", 1)]; other = [jfile("Other", "S01/new.txt", 5), jfile("Other", "S01/b.nfo", 5)]
+    p = junk_page(b, other + split); assert titles(p) == ["Split", "Other"] and badges(p) == ["2 d", "9 d"], (titles(p), badges(p))
+    p.fill("#q", "new.txt"); p.wait_for_function("document.querySelectorAll('#content .poster').length===2")
+    assert titles(p) == ["Split", "Other"] and badges(p) == ["2 d", "9 d"], (titles(p), badges(p))   # not "13 d" for Split, and not sorted after Other
+    assert band(p).startswith("1 title is deleted for good in 3 days or less"), band(p)
+    p.click("#strip button:text-is('Select them')"); assert ids_picked(p) == sorted("junk:" + x for x in paths_of(split, "Split")), ids_picked(p)   # the hidden old.nfo too
