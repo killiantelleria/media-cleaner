@@ -120,7 +120,12 @@ def t_ac1(b):
         btn = p.locator("#hact button:text-is('Update Plex')"); assert btn.count() == 1 and btn.is_visible()
         tb, hb = p.locator("#title").bounding_box(), btn.bounding_box(); assert abs((hb["y"] + hb["height"] / 2) - (tb["y"] + tb["height"] / 2)) < 30, "button is not next to the title"
         btn.click(); assert "Plex is rescanning" in toast(p); assert posted("/api/plex-scan") == [{}]
-        p.click("#nav .nav:has-text('Settings')"); assert p.locator("#hact button:text-is('Update Plex')").count() == 1, "header button on every page"
+        PX = "#hact button:text-is('Update Plex')"
+        for name, want in (("TV shows", 1), ("Movies", 1), ("Junk", 1), ("Organise", 1), ("Requests", 0), ("Settings", 0)):   # only on the four pages you open, not on Requests or Settings
+            p.click("#nav .nav:has-text('%s')" % name); p.wait_for_timeout(200); assert p.locator(PX).count() == want, (name, want)
+        for tab in TABS: p.click(TABBAR + ":text-is('%s')" % tab); assert p.locator(PX).count() == 0, "no Update Plex on Settings > " + tab
+        p3 = open_page(b, w, readOnly=True)
+        for name in ("TV shows", "Movies", "Junk", "Organise"): p3.click("#nav .nav:has-text('%s')" % name); p3.wait_for_timeout(200); assert p3.locator(PX).is_disabled(), "disabled in preview on " + name
         p2 = open_page(b, w, plex=False); assert p2.locator("#hact button:text-is('Update Plex')").count() == 0, "no Plex, no button"
 def t_ac2(b):
     p = open_page(b, 1280); badge = p.locator("#nav .nav:has-text('Requests') small.badge"); assert badge.inner_text() == "2"
