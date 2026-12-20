@@ -79,12 +79,12 @@ def t_mcux3_7_ac2(b):   # Undo posts /api/restore with exactly the moved paths; 
     p.unroute("**/api/restore"); p.click("#banner button:text-is('Undo')"); body = wait_post("/api/restore"); assert body[-1]["paths"] == [allp[0]], body
 
 def t_mcux3_7_ac3(b):   # Keep: "Kept 3 files: they will not show up again", Undo posts /api/unignore {lib, paths}, no View Junk
-    p = page(b); tick(p, "T01"); p.click("#bar button:text-is('Keep')"); wait_banner(p, "Kept 3 files")
+    p = page(b); kept = reply(p, "ignore", {"done": 3, "errors": []}); tick(p, "T01"); p.click("#bar button:text-is('Keep')"); wait_banner(p, "Kept 3 files")   # the count is the server's done
     assert "Kept 3 files: they will not show up again" in banner_text(p) and btns(p) == ["Undo", "Close this message"], (banner_text(p), btns(p))
     assert not p.locator("#toast.show").count()
-    body = posted("/api/ignore"); assert body == [{"lib": "tv", "paths": paths_of(LIB, "T01")}], body
-    p.click("#banner button:text-is('Undo')"); body = wait_post("/api/unignore"); assert body == [{"lib": "tv", "paths": paths_of(LIB, "T01")}], body
-    wait_banner(p, "Put back 3 files"); assert btns(p) == ["Close this message"] and not p.errors, p.errors
+    assert kept == [{"lib": "tv", "paths": paths_of(LIB, "T01")}], kept
+    undone = reply(p, "unignore", {"done": 3, "errors": []}); p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 3 files"); assert undone == [{"lib": "tv", "paths": paths_of(LIB, "T01")}], undone
+    assert btns(p) == ["Close this message"] and not p.errors, p.errors
 
 def t_mcux3_7_ac4(b):   # ticking, search, drawer, Movies and back, saving Settings keep the banner and its Undo; a second move replaces it; Delete for good replaces it with no Undo
     mv = [fl("movies", "Film One", "Film One.txt", 4 * 10**6, "junk")]
@@ -122,11 +122,11 @@ def t_mcux3_7_ac5(b):   # a reload brings the banner back with only the paths st
     assert not has_banner(p) and not p.evaluate("sessionStorage.getItem('mc-undo')"), "nothing left in Junk"
     p = moved_page(b); p2 = page(b)   # another browser context is another session
     p2.wait_for_timeout(300); assert not has_banner(p2) and p2.locator("#banner").inner_text().strip() == "", "a new session has no banner"
-    p = page(b); tick(p, "T01"); tick(p, "T02"); p.click("#bar button:text-is('Keep')"); wait_banner(p, "Kept 6 files")   # Keep: shown again only for paths still ignored
+    p = page(b); reply(p, "ignore", {"done": 6, "errors": []}); tick(p, "T01"); tick(p, "T02"); p.click("#bar button:text-is('Keep')"); wait_banner(p, "Kept 6 files")   # Keep: shown again only for paths still ignored
     two = paths_of(LIB, "T01")
     p.route("**/api/all", lambda r: (lambda resp: r.fulfill(response=resp, json={**resp.json(), "ignored": [{"lib": "tv", "path": x, "group": "T01", "name": "x", "cat": "junk", "when": "2026-12-20"} for x in two]}))(r.fetch()))
-    p.reload(); p.wait_for_selector(".poster"); wait_banner(p, "Kept 3 files"); p.click("#banner button:text-is('Undo')")
-    assert wait_post("/api/unignore")[-1] == {"lib": "tv", "paths": two}
+    p.reload(); p.wait_for_selector(".poster"); wait_banner(p, "Kept 3 files"); undone = reply(p, "unignore", {"done": 3, "errors": []}); p.click("#banner button:text-is('Undo')")
+    wait_banner(p, "Put back 3 files"); assert undone[-1] == {"lib": "tv", "paths": two}
 
 def t_mcux3_7_ac6(b):   # role=status, no focus steal, "Moving F files to Junk..." while it runs, 44 px buttons at 390 px in both themes, no sideways scroll
     p = page(b); assert p.get_attribute("#banner", "role") == "status"
@@ -188,9 +188,10 @@ def t_mcux3_7_r2_keep_replies(b):   # Keep reads the reply: done is the count, e
     p.unroute("**/api/unignore"); seen = reply(p, "unignore", {"done": 2, "errors": ["1 not found"]}); p.click("#banner button:text-is('Undo')"); wait_banner(p, "Put back 2 files")
     assert btns(p) == ["Close this message"] and seen[0]["paths"] == paths_of(LIB, "T01")   # the count is the server's done, not path arithmetic
     for what, fulfil in (("done0", dict(status=200, content_type="application/json", body='{"done":0,"errors":["preview mode: nothing was changed"]}')), ("text", dict(status=200, content_type="text/html", body="<html>oops</html>")), ("http", dict(status=500, content_type="text/plain", body="boom"))):
-        p = page(b); p.route("**/api/ignore", lambda r, f=fulfil: r.fulfill(**f)); tick(p, "T01"); p.click("#bar button:text-is('Keep')"); t = toast_text(p)
+        p = page(b); p.route("**/api/ignore", lambda r, _=None, f=fulfil: r.fulfill(**f)); tick(p, "T01"); p.click("#bar button:text-is('Keep')"); t = toast_text(p)
         assert ("preview mode" in t if what == "done0" else "That did not work" in t), (what, t)
         assert not has_banner(p) and p.locator("#banner").inner_text().strip() == "", what
+    uifake.CONSOLE_ERRORS[:] = [e for e in uifake.CONSOLE_ERRORS if "status of 500" not in e]   # the 500 above was on purpose; the runner fails on any other console error
 
 def t_mcux3_7_r3_async_knas_wrapper(b):   # the kNAS patchFetch wraps window.fetch with an awaited delay: replacement and Undo's own call both still work
     old = uifake.KNAS_JS
@@ -213,4 +214,5 @@ def t_mcux3_7_strip_only_on_library_pages(b):   # the Select all safe strip does
     goto(p, "TV shows"); p.wait_for_selector("#strip .strip")
 
 def t_mcux3_7_close_button_own_css(b):   # the close button's 44 px box comes from banner.css, not from another lane's .ibtn rule
-    css = open(os.path.join(APP, "ui", "banner.css"), encoding="utf-8").read(); assert ".banner .ibtn" in css and "width:44px" in css.split(".banner .ibtn")[1].split("}")[0]
+    with open(os.path.join(APP, "ui", "banner.css"), encoding="utf-8") as f: css = f.read()
+    assert ".banner .ibtn" in css and "width:44px" in css.split(".banner .ibtn")[1].split("}")[0]

@@ -1,5 +1,5 @@
 # STATUS - MCUX3-7
-Updated: 2026-12-20 · sha: see git log (implementation commit)
+Updated: 2026-12-20 · sha: see git log (fix round)
 
 ## Goal
 Persistent result banner with Undo in #banner (FR-12): Move to Junk and Keep feed it instead of the toast; any later action replaces it; state in sessionStorage `mc-undo`. Done-check: tests/test_ui_banner.py green and the whole `python tests/test_ui.py` suite green.
@@ -44,6 +44,18 @@ Conductor: merge lane/MCUX3-7 into batch/MC-UX-3 and run the full suite on the m
 - EXTRA delete modal sentence; every other action replaces the banner
   RED: same run -> exit 1: t_mcux3_7_delete_modal AssertionError (old text "This frees 18 MB and cannot be undone"); t_mcux3_7_replaced_by_every_action TimeoutError
   GREEN: UI_TEST_PORT=8800 python tests/test_ui.py -> exit 0 (59 ok, ALL UI TESTS PASSED)
+
+## Fix round (review of 9fb4fa2)
+- R1 server-derived move result (done:0 = nothing moved; startsWith matching; unknown failures resolved from Junk after load(true)):
+  RED: UI_TEST_PORT=8800 python scratch/run.py test_ui_banner -> exit 1: t_mcux3_7_r1_nothing_moved / r1_capped_errors / r1_colon_in_path / r1_already_in_junk TimeoutError (no or wrong banner)
+  GREEN: python tests/test_ui.py -> exit 0 (67 ok)
+- R2 Keep reads the reply (done, errors, non-JSON, HTTP error; Undo uses done):
+  RED: t_mcux3_7_r2_keep_replies TimeoutError
+  GREEN: same full run
+- R3 no ubOwn flag: X-Mc-Undo header, hook installed at first paint (after KNAS.patchFetch), explicit drops in actions.js; Undo disabled + aria-busy (one POST); #strip emptied off the library pages; own .banner .ibtn rule:
+  RED: t_mcux3_7_r3_async_knas_wrapper TimeoutError; t_mcux3_7_strip_only_on_library_pages AssertionError Settings; t_mcux3_7_close_button_own_css AssertionError
+  GREEN: same full run
+- Note: tests for Keep and Move now mock the server reply (done = count) because the fake answers done:1 to everything.
 
 ## Cleanup owed
 - C:/Users/Killian/.claude/jobs/fc9abbb3/tmp/mc/scratch-MCUX3-7 (scratch: run script, screenshots, logs)
