@@ -5,9 +5,10 @@ services:
     container_name: media-cleaner
     # user id and group id that own your media files (99:100 = nobody:users on Unraid)
     user: "${PUID:-99}:${PGID:-100}"
-    # no published port: only the sign-in gate (on the same Docker network) reaches it
+    # no published port: only the sign-in gate (on the same Docker network) reaches it.
+    # No gate? Add docker-compose.password.yml for the built-in password login.
     environment:
-      TRUSTED_GATE: ${TRUSTED_GATE:?set the gate address in .env}
+      TRUSTED_GATE: ${TRUSTED_GATE:-}   # empty and no password set = every request is refused
       TV_DIR: ${TV_DIR:-media/tv}
       MOVIES_DIR: ${MOVIES_DIR:-media/movies}
       SEERR_URL: ${SEERR_URL:-}

@@ -9,6 +9,13 @@ All notable changes to this project are listed here, in the style of [Keep a Cha
 - A sign-in page and a Sign out button in Settings. Sessions end after 30 idle minutes or 12 hours, and a restart ends them all.
 - Repeated wrong passwords are slowed down and then locked for a while.
 - Two optional settings: `ALLOWED_HOSTS` (names the page may be opened as) and `COOKIE_SECURE=1` (HTTPS only).
+- `docker-compose.password.yml`, to run with the password login and a published port.
+
+### Security
+- A request whose length is doubtful (a body on GET, chunked, two or odd `Content-Length`) is refused and the connection closed, so nothing can be slipped in behind it through a proxy.
+- The main page can no longer be shown inside a frame.
+- Stalled connections are dropped after 30 seconds, and control characters are written out in the log.
+- "Test Seerr" and "Test Plex" send a saved key only to the saved address. To test a new address, type the key as well.
 
 ### Changed
 - The start log now says which sign-in is in use: `auth: gate`, `auth: password` or `auth: none (every request refused)`. With a gate, nothing else changes.

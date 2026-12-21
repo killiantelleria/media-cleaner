@@ -79,7 +79,34 @@ Names can lie, and some say nothing: look before you press Clean. Nothing moves 
 
 ## How do I install it with Docker Compose?
 
-The cleaner has no password of its own, and it can delete files. It must run behind a sign-in gate. The page also loads four small files (`/_knas/...`) that the gate has to serve; without them it stays blank. The example in [docs/example-gate](docs/example-gate) does both with Caddy: a password over HTTPS, and only the gate publishes a port.
+The cleaner can delete files, so it answers nobody until there is a sign-in. Pick one:
+
+- **[Built-in password](#built-in-password)**: the shortest way, for a home network.
+- **[Sign-in gate](#sign-in-gate)**: a reverse proxy in front checks who you are.
+
+### Built-in password
+
+```bash
+git clone https://github.com/killiantelleria/media-cleaner
+cd media-cleaner
+cp .env.example .env                              # set DATA_DIR (and PUID, PGID, TZ)
+mkdir -p config && sudo chown 99:100 config       # use your PUID:PGID
+docker compose -f docker-compose.yml -f docker-compose.password.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.password.yml exec media-cleaner python /app/app.py --set-password
+docker compose -f docker-compose.yml -f docker-compose.password.yml restart media-cleaner
+```
+
+Then open `http://SERVER_IP:8787`. Without Docker: run `python app/app.py --set-password` once, then `python app/app.py`, with `DATA_DIR` and `CONFIG_DIR` set both times.
+
+- **Password:** 12 characters or more. Only a salted scrypt hash is stored, in `password.json` in the settings folder. To change it, set it again and restart. To turn the login off, delete the file and restart: every request is then refused.
+- **Names:** the page opens by IP address or `localhost`. To use a name (`nas.local`, a domain), list it in `ALLOWED_HOSTS` in `.env` and run the `up -d` command again.
+- **HTTPS:** over plain http the password travels unencrypted. To reach it from anywhere else, put an HTTPS reverse proxy in front, add its public name to `ALLOWED_HOSTS` and set `COOKIE_SECURE=1` (sign-in then works over HTTPS only). The proxy must pass the original `Host` header on (nginx: `proxy_set_header Host $http_host;`), and only it should be able to reach the published port.
+- **Sessions** end after 30 idle minutes or 12 hours, and on every restart.
+- **Wrong passwords:** after 5 an address waits 1, 2, 4, 8, then 15 minutes; its count starts again after a quiet hour. 20 wrong tries from anywhere within 10 minutes lock sign-in for everyone for 10 minutes. Behind a proxy (and with some Docker network setups) all users share one address, so one person's wrong tries lock the others out too. `X-Forwarded-For` is not trusted.
+
+### Sign-in gate
+
+With a gate the built-in password is ignored. The page then also loads four small files (`/_knas/...`) that the gate has to serve; without them it stays blank. The example in [docs/example-gate](docs/example-gate) does both with Caddy: a password over HTTPS, and only the gate publishes a port.
 
 ```bash
 git clone https://github.com/killiantelleria/media-cleaner

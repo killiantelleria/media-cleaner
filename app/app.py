@@ -367,11 +367,13 @@ def seerr_error_text(e):
 def typed_or_saved(body, url_name, key_name, label):
     """The address and key to test: what is typed in the boxes, else what is saved. Returns (url, key, error)."""
     url = str(body.get(url_name) or "").strip().rstrip("/") or secret(url_name)
-    key = str(body.get(key_name) or "").strip() or secret(key_name)
+    key = str(body.get(key_name) or "").strip()
+    if not key and url == secret(url_name):  # a saved key is only ever sent to the address it was saved with
+        key = secret(key_name)
     if not re.match(r"^https?://[^\s/]+(:\d{1,5})?(/\S*)?$", url):
         return "", "", "%s address must look like http://192.168.1.20:5055" % label
     if not key:
-        return "", "", "%s key is empty" % label
+        return "", "", ("Type the %s key too: the saved one is only sent to the saved address" if secret(key_name) else "%s key is empty") % label
     return url, key, ""
 
 
@@ -1329,10 +1331,11 @@ SCRYPT = {"n": 2 ** 17, "r": 8, "p": 1}
 SCRYPT_MEM = 256 * MB
 IDLE, LIFETIME, MAX_SESSIONS = 30 * 60, 12 * 3600, 20
 MAX_TRACKED = 1000                    # addresses with failed sign-ins that are remembered
+QUIET = 3600                          # an address with no failure for this long starts again from zero
 AUTH_LOCK = threading.Lock()          # guards the four tables below
 VERIFY_LOCK = threading.Lock()        # one password check at a time (each takes 128 MB)
 SESSIONS = {}                         # sha256(token) -> [created, last used], oldest first
-FAILS = {}                            # address -> [failures, locked until], least recently failed first
+FAILS = {}                            # address -> [failures, locked until, last failure], least recently failed first
 GLOBAL_FAILS = []                     # when the last failures happened, from any address
 GLOBAL_UNTIL = [0]
 
@@ -1471,8 +1474,10 @@ def note_failure(ip):
     """5 failures from one address: wait 1, 2, 4, 8, then 15 minutes. 20 from anywhere in 10 minutes: nobody signs in for 10."""
     now = CLOCK()
     with AUTH_LOCK:
-        rec = FAILS.pop(ip, [0, 0])
-        rec[0] += 1
+        rec = FAILS.pop(ip, None)
+        if not rec or now - rec[2] > QUIET:
+            rec = [0, 0, now]
+        rec[0], rec[2] = rec[0] + 1, now
         if rec[0] >= 5:
             rec[1] = now + 60 * min(15, 2 ** min(rec[0] - 5, 4))
             log.warning("login locked for %s after %d failures", ip, rec[0])
@@ -1516,6 +1521,14 @@ PUBLIC = {"/login": ("login.html", "text/html"), "/login.js": ("login.js", "text
           "/login.css": ("login.css", "text/css"), "/logo.svg": ("logo.svg", "image/svg+xml")}
 LOGIN_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'"
 
+# the main page: never inside a frame (no script-src here, a gate may add its own scripts)
+PAGE_HEADERS = [("X-Frame-Options", "DENY"), ("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")]
+
+
+def printable(text):
+    """For the log: control characters are written out, so a request cannot forge lines or drive a terminal."""
+    return text.encode("unicode_escape").decode("ascii")
+
 
 def without_knas(page):
     """The page for password mode: there is no kNAS in front, so its files are left out and ui/local.css gives the colours."""
@@ -1530,13 +1543,29 @@ CLIENT_ERRORS = [0, 0]
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # keep the connection open: every reply states its length
+    timeout = 30  # seconds a socket read or write may stall; the work between them (scan, clean) is not limited
+
+    def parse_request(self):
+        """Before any handler: how long the body is must be beyond doubt, or a proxy in front and this server could disagree
+        about where the next request starts (request smuggling). Anything doubtful gets 400 and the connection closes."""
+        if not super().parse_request():
+            return False
+        lengths = self.headers.get_all("Content-Length", [])
+        if (self.headers.defects or self.headers.get("Transfer-Encoding") is not None or len(lengths) > 1
+                or any(not re.fullmatch(r"[0-9]{1,12}", v.strip(" \t")) for v in lengths)
+                or (self.command in ("GET", "HEAD") and any(int(v) for v in lengths))):
+            self.close_connection = True
+            self.reply(400, "bad request", "text/plain")
+            return False
+        return True
 
     def log_request(self, code="-", size="-"):  # successful requests are not logged; problems are
         if not str(code).startswith("2") and str(code) != "303":  # 303 = off to the sign-in page
-            log.warning("http %s %s from %s", code, self.requestline[:120], self.client_address[0])
+            log.warning("http %s %s from %s", code, printable(self.requestline[:120]), self.client_address[0])
 
     def log_error(self, fmt, *args):
-        log.warning("http problem: %s from %s", (fmt % args)[:160], self.client_address[0])
+        if not fmt.startswith("Request timed out"):  # an idle connection a browser kept open: normal
+            log.warning("http problem: %s from %s", printable((fmt % args)[:160]), self.client_address[0])
 
     def log_message(self, fmt, *args):
         pass
@@ -1555,10 +1584,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         for name, value in headers:
             self.send_header(name, value)
-        if code in (401, 413):
+        if code in (401, 413) or self.close_connection:
             self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
 
     def allowed(self):
         """Only the kNAS gate may call (it has checked the sign-in); anything else gets 401."""
@@ -1595,7 +1625,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             with open(UI, "rb") as f:
                 page = f.read()
-            return self.reply(200, without_knas(page) if mode == "password" else page, "text/html")
+            return self.reply(200, without_knas(page) if mode == "password" else page, "text/html", PAGE_HEADERS)
         if url.path == "/api/split":
             return self.reply(200, json.dumps({"items": split_plan("movies"), "undo": split_undo_info(), "left": split_left("movies")}))
         if url.path == "/api/log":
@@ -1641,19 +1671,22 @@ class Handler(BaseHTTPRequestHandler):
             if not chunk:
                 break
             left -= len(chunk)
+        if left or length > MB:  # what stays unread must never be taken for the next request
+            self.close_connection = True
+
+    def read_body(self, length):
+        data = self.rfile.read(length)
+        if len(data) < length:
+            self.close_connection = True
+        return data
 
     def password_post(self):
         """The checks for a POST in password mode. Returns the body of a signed-in request, or None when already answered.
         Nothing is read into memory before the sender is known."""
-        try:
-            length = int(self.headers.get("Content-Length", 0))
-        except ValueError:
-            length = -1
+        length = int(self.headers.get("Content-Length", 0))  # parse_request has checked it
         signing = self.path in ("/api/login", "/api/logout")
         host, origin = self.headers.get("Host"), self.headers.get("Origin")
-        if length < 0 or self.headers.get("Transfer-Encoding"):
-            self.reply(400, "bad request", "text/plain", [("Connection", "close")])
-        elif not host_allowed(host):
+        if not host_allowed(host):
             self.drain(length)
             self.refuse_host()
         elif not signing and not session_ok(self.tokens()):
@@ -1662,6 +1695,9 @@ class Handler(BaseHTTPRequestHandler):
         elif self.headers.get("X-Cleaner") != "1" or (origin is not None and origin.lower() not in ("http://" + host.lower(), "https://" + host.lower())):
             self.drain(length)
             self.reply(403, "refused", "text/plain", [("Connection", "close")])
+        elif signing and length > LOGIN_BODY:
+            self.drain(length)
+            self.reply(413, json.dumps({"error": "too large"}))
         elif self.path == "/api/login":
             self.login(length)
         elif self.path == "/api/logout":
@@ -1670,35 +1706,36 @@ class Handler(BaseHTTPRequestHandler):
             log.info("logout from %s", self.client_address[0])
             self.reply(200, "{}", headers=[("Set-Cookie", session_cookie("", "; Max-Age=0"))])
         else:
-            return self.rfile.read(length)
+            return self.read_body(length)
 
     def login(self, length):
         ip = self.client_address[0]
-        if length > LOGIN_BODY:
-            self.drain(length)
-            return self.reply(413, json.dumps({"error": "too large"}))
-        raw = self.rfile.read(length)
+        raw = self.read_body(length)
         try:
             password = json.loads(raw)["password"]
             if not isinstance(password, str):
                 raise ValueError
         except (ValueError, KeyError, TypeError, RecursionError):
             return self.reply(400, json.dumps({"error": "bad request"}))
-        wait = locked_for(ip)
+        wait, right = locked_for(ip), False
         if not wait:
-            with VERIFY_LOCK:
+            with VERIFY_LOCK:  # the answer is sent outside it: a client that reads slowly holds nobody up
                 wait = locked_for(ip)  # the requests queued before this one may have locked it
                 if not wait:
-                    if verify_password(password):
+                    right = verify_password(password)
+                    if right:
                         with AUTH_LOCK:
                             FAILS.pop(ip, None)
-                        drop_sessions(self.tokens())
-                        token = new_session()
-                        log.info("login ok from %s", ip)
-                        return self.reply(200, "{}", headers=[("Set-Cookie", session_cookie(token))])
-                    log.warning("login failed from %s", ip)
-                    note_failure(ip)
-                    return self.reply(401, json.dumps({"error": "wrong password"}))
+                    else:
+                        log.warning("login failed from %s", ip)
+                        note_failure(ip)
+        if right:
+            drop_sessions(self.tokens())
+            token = new_session()
+            log.info("login ok from %s", ip)
+            return self.reply(200, "{}", headers=[("Set-Cookie", session_cookie(token))])
+        if not wait:
+            return self.reply(401, json.dumps({"error": "wrong password"}))
         log.warning("login locked: refused %s", ip)
         self.reply(429, json.dumps({"error": "too many tries"}), headers=[("Retry-After", str(int(wait) + (wait > int(wait))))])
 
@@ -1709,7 +1746,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             user = "password"  # Remote-User is never believed without the gate
         else:
-            raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))  # read first, or a refusal resets the connection
+            length = int(self.headers.get("Content-Length", 0))  # read first, or a refusal resets the connection
+            if self.client_address[0] in TRUSTED_GATE and self.headers.get("Remote-User"):
+                raw = self.read_body(length)
+            else:
+                self.drain(length)  # a stranger's body is never held in memory
             if not self.allowed():
                 return
             user = self.headers.get("Remote-User", "?")
@@ -1726,13 +1767,13 @@ class Handler(BaseHTTPRequestHandler):
                     log.error("page error (unreadable)")
             return self.reply(200, "{}")
         if self.path not in ("/api/clienterror",):
-            log.info("%s asked %s", user, self.path)
+            log.info("%s asked %s", user, printable(self.path))
         if READ_ONLY and self.path not in ("/api/ignore", "/api/unignore", "/api/secrets", "/api/seerr-test"):  # ignoring is a setting, not a file change
             return self.reply(200, json.dumps({"done": 0, "errors": ["preview mode: nothing was changed"]}))
         try:
             self.act(json.loads(raw or b"{}"))
         except Exception as e:  # always answer, so the page can show what went wrong
-            log.exception("error handling %s", self.path)
+            log.exception("error handling %s", printable(self.path))
             self.reply(200, json.dumps({"done": 0, "errors": [str(e)]}))
 
     def act(self, body):
