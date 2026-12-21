@@ -4,6 +4,7 @@ aside{background:var(--surface);border-right:1px solid var(--line);padding:12px 
 .mitems{display:flex;flex-direction:column;gap:2px}
 .sidehead{display:flex;align-items:center;justify-content:space-between;min-height:44px;padding:0 0 0 12px;margin-bottom:8px;font-size:16px;font-weight:600;color:var(--ink)}
 .cbtn{width:44px;height:44px;display:grid;place-items:center;position:relative;border-radius:var(--r2);color:var(--muted);flex:none}.cbtn::before{content:'';position:absolute;left:4px;top:4px;width:36px;height:36px;border-radius:var(--r2)}.cbtn:hover::before{background:var(--sunken)}.cbtn:hover{color:var(--ink)}.cbtn svg{position:relative;width:20px;height:20px}
+.sidehead img{flex:none;margin-right:8px}.sidehead span{margin-right:auto}
 .sidehead .mbtn{display:none}
 .nav{display:flex;gap:12px;align-items:center;height:44px;padding:0 12px;border-radius:var(--r2);color:var(--muted);font-weight:500;text-align:left;width:100%;position:relative;flex:none}
 .nav svg,.ver svg{width:20px;height:20px}
@@ -15,7 +16,7 @@ aside{background:var(--surface);border-right:1px solid var(--line);padding:12px 
 .meter{height:4px;border-radius:var(--r1);background:var(--sunken);margin:8px 0 4px;overflow:hidden}.meter i{display:block;height:100%;width:0;background:var(--ink)}
 .ver{display:flex;gap:10px;align-items:center;color:var(--muted);font-size:12px;padding:0 4px;line-height:1.3}.ver b{display:block;color:var(--ink);font-weight:600}
 .app.rail .nav span,.app.rail .sidehead span,.app.rail .nav small:not(.badge),.app.rail .mfoot .lbl,.app.rail .mfoot .ds{display:none}
-.app.rail .nav{justify-content:center;padding:0}.app.rail .sidehead{justify-content:center;padding:0}.app.rail .cbtn svg{transform:scaleX(-1)}.app.rail .ver{justify-content:center}
+.app.rail .nav{justify-content:center;padding:0}.app.rail .sidehead{flex-direction:column;justify-content:center;gap:4px;padding:0}.app.rail .sidehead img{margin:0}.app.rail .cbtn svg{transform:scaleX(-1)}.app.rail .ver{justify-content:center}
 .app.rail .nav small.badge{position:absolute;top:2px;right:6px;min-width:18px;height:18px;font-size:11px;padding:0 4px;margin:0;background:var(--surface)}
 .mbtn{width:44px;height:44px;display:grid;place-items:center;border-radius:var(--r2);color:var(--muted);flex:none}.mbtn:hover{background:var(--sunken);color:var(--ink)}.mbtn svg{width:20px;height:20px}
 #menubtn,.navscrim{display:none}

@@ -1518,7 +1518,8 @@ def session_cookie(value, extra=""):
 
 # what a stranger may fetch in password mode
 PUBLIC = {"/login": ("login.html", "text/html"), "/login.js": ("login.js", "text/javascript"),
-          "/login.css": ("login.css", "text/css"), "/logo.svg": ("logo.svg", "image/svg+xml")}
+          "/login.css": ("login.css", "text/css"), "/logo.svg": ("logo.svg", "image/svg+xml"),
+          "/favicon.svg": ("favicon.svg", "image/svg+xml")}
 LOGIN_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'"
 
 # the main page: never inside a frame (no script-src here, a gate may add its own scripts)
@@ -1651,8 +1652,8 @@ class Handler(BaseHTTPRequestHandler):
         if page_file and os.path.isfile(page_file):
             with open(page_file, "rb") as f:
                 return self.reply(200, f.read(), "text/css" if m.group(2) == "css" else "text/javascript")
-        if url.path == "/logo.svg":
-            with open(os.path.join(os.path.dirname(UI), "logo.svg"), "rb") as f:
+        if url.path in ("/logo.svg", "/favicon.svg"):
+            with open(os.path.join(os.path.dirname(UI), url.path[1:]), "rb") as f:
                 return self.reply(200, f.read(), "image/svg+xml")
         m = re.match(r"^/poster/([0-9a-f]{24})\.jpg$", url.path)
         if m:

@@ -37,7 +37,7 @@ def t_mcux121_rail(b):   # toggling: Expand menu, 72 px rail, the button still a
     assert btn.get_attribute("title") == "Expand menu" and btn.get_attribute("aria-pressed") is None and btn.inner_text().strip() == "" and p.evaluate("localStorage.getItem('mc-menu')") == "rail"
     assert abs(width(p) - 72) <= 1 and menu_w(p) == "72px", (width(p), menu_w(p))
     x, nb, first = btn.bounding_box(), box(p, "#nav"), box(p, "#nav .nav:first-child")
-    assert x["width"] >= 43.5 and x["height"] >= 43.5 and x["y"] + x["height"] <= first["y"] and x["y"] <= nb["y"] + 20, ("top of the rail", x, first)
+    assert x["width"] >= 43.5 and x["height"] >= 43.5 and x["y"] + x["height"] <= first["y"] and x["y"] <= nb["y"] + 52, ("top of the rail, under the logo", x, first)
     assert abs((x["x"] + x["width"] / 2) - (nb["x"] + nb["width"] / 2)) <= 2, ("centred in the rail", x, nb)
     assert not p.locator("#nav .sidehead span").is_visible(), "no title in the rail"
     assert p.evaluate("(()=>{const m=getComputedStyle(document.querySelector('#nav .sidehead [data-k=collapse] svg')).transform;return m!=='none'&&parseFloat(m.match(/matrix\\(([^,]+)/)[1])<0})()"), "icon mirrored in the rail"
@@ -103,5 +103,5 @@ def t_mcux121_phone_focus_without_current_page(b):   # no highlighted item (a pa
 
 def t_mcux121_narrowing_moves_focus(b):   # the window narrows to a phone while the collapse button has focus: focus moves to the menu button, not nowhere
     p = open_page(b, 1280, **FIX); p.focus(BTN); assert active(p) == "collapse"
-    p.set_viewport_size({"width": 390, "height": 844}); p.wait_for_timeout(300); assert active(p) == "menubtn", active(p)
+    p.set_viewport_size({"width": 390, "height": 844}); p.wait_for_function("document.activeElement.id==='menubtn'")   # the resize event can come late in headless: wait for the result, not for a fixed time
     assert not p.errors, p.errors

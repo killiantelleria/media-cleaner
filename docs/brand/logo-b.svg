@@ -1,7 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="Media Cleaner">
-  <!-- B: clean play, a video with a sparkle -->
-  <defs><linearGradient id="bgB" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0f766e"/><stop offset="1" stop-color="#134e4a"/></linearGradient></defs>
-  <rect width="128" height="128" rx="28" fill="url(#bgB)"/>
-  <path d="M28 40 L84 72 L28 104 Z" fill="#fff" stroke="#fff" stroke-width="10" stroke-linejoin="round"/>
-  <path d="M92 10 C95 32 100 37 120 40 C100 43 95 48 92 70 C89 48 84 43 64 40 C84 37 89 32 92 10 Z" fill="#fde047"/>
-</svg>
