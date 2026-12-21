@@ -17,7 +17,7 @@ def t_mcux121_placement(b):   # not a page row: it lives in the header, icon-onl
     assert not p.evaluate("[...document.querySelectorAll('#nav .mitems *')].some(e=>(e.textContent||'').includes('Collapse menu')||(e.getAttribute('aria-label')||'').includes('Collapse menu')||(e.title||'').includes('Collapse menu'))"), "no page row carries the name"
     assert "Collapse menu" not in p.inner_text("#nav"), "no visible text anywhere in the menu says Collapse menu: the control is icon-only"
     assert btn.inner_text().strip() == "" and btn.locator("svg").count() == 1 and btn.locator("span").count() == 0, "icon only"
-    assert btn.get_attribute("aria-label") == "Collapse menu" and btn.get_attribute("title") == "Collapse menu" and btn.get_attribute("aria-pressed") == "false"
+    assert btn.get_attribute("aria-label") == "Collapse menu" and btn.get_attribute("title") == "Collapse menu" and btn.get_attribute("aria-pressed") is None, "the name says what a click does; no aria-pressed next to a changing name"
     assert p.get_by_role("button", name="Collapse menu").count() == 1
     x, nb, first = btn.bounding_box(), box(p, "#nav"), box(p, "#nav .nav:first-child")
     assert x["width"] >= 43.5 and x["height"] >= 43.5, ("44 px hit area", x)
@@ -34,7 +34,7 @@ def t_mcux121_placement(b):   # not a page row: it lives in the header, icon-onl
 def t_mcux121_rail(b):   # toggling: Expand menu, 72 px rail, the button still at the top, centred, visible and reachable; persists; toggles back
     p = open_page(b, 1280, **FIX); p.locator(BTN).click(); p.wait_for_timeout(250)
     btn = p.get_by_role("button", name="Expand menu"); assert btn.count() == 1 and btn.is_visible() and p.get_by_role("button", name="Collapse menu").count() == 0
-    assert btn.get_attribute("title") == "Expand menu" and btn.get_attribute("aria-pressed") == "true" and btn.inner_text().strip() == ""
+    assert btn.get_attribute("title") == "Expand menu" and btn.get_attribute("aria-pressed") is None and btn.inner_text().strip() == "" and p.evaluate("localStorage.getItem('mc-menu')") == "rail"
     assert abs(width(p) - 72) <= 1 and menu_w(p) == "72px", (width(p), menu_w(p))
     x, nb, first = btn.bounding_box(), box(p, "#nav"), box(p, "#nav .nav:first-child")
     assert x["width"] >= 43.5 and x["height"] >= 43.5 and x["y"] + x["height"] <= first["y"] and x["y"] <= nb["y"] + 20, ("top of the rail", x, first)
@@ -45,8 +45,8 @@ def t_mcux121_rail(b):   # toggling: Expand menu, 72 px rail, the button still a
     btn.focus(); p.keyboard.press("Tab"); assert active(p) == "tv", ("reachable in the Tab order, then the pages", active(p)); p.keyboard.press("Shift+Tab"); assert active(p) == "collapse"
     assert p.evaluate("localStorage.getItem('mc-menu')") == "rail"
     p.reload(); p.wait_for_selector(".poster"); assert abs(width(p) - 72) <= 1 and menu_w(p) == "72px", "the rail survives a reload"
-    btn = p.get_by_role("button", name="Expand menu"); assert btn.is_visible() and btn.get_attribute("aria-pressed") == "true" and btn.get_attribute("title") == "Expand menu"
-    btn.click(); p.wait_for_timeout(250); btn = p.get_by_role("button", name="Collapse menu"); assert btn.is_visible() and btn.get_attribute("aria-pressed") == "false" and btn.get_attribute("title") == "Collapse menu"
+    btn = p.get_by_role("button", name="Expand menu"); assert btn.is_visible() and btn.get_attribute("aria-pressed") is None and btn.get_attribute("title") == "Expand menu"
+    btn.click(); p.wait_for_timeout(250); btn = p.get_by_role("button", name="Collapse menu"); assert btn.is_visible() and btn.get_attribute("aria-pressed") is None and btn.get_attribute("title") == "Collapse menu"
     assert abs(width(p) - 248) <= 1 and p.evaluate("localStorage.getItem('mc-menu')") != "rail" and p.locator("#nav .sidehead span").is_visible()
     assert p.evaluate("getComputedStyle(document.querySelector('#nav .sidehead [data-k=collapse] svg')).transform") == "none", "icon not mirrored when open"
     p.reload(); p.wait_for_selector(".poster"); assert abs(width(p) - 248) <= 1 and not p.errors, p.errors
@@ -55,7 +55,7 @@ def t_mcux121_keyboard(b):   # Enter and Space toggle, focus stays on the button
     p = open_page(b, 1280, **FIX); p.focus(BTN); assert active(p) == "collapse"
     p.keyboard.press("Enter"); p.wait_for_timeout(250); assert abs(width(p) - 72) <= 1 and active(p) == "collapse" and p.locator(BTN).get_attribute("aria-label") == "Expand menu"
     p.keyboard.press("Space"); p.wait_for_timeout(250); assert abs(width(p) - 248) <= 1 and active(p) == "collapse" and p.locator(BTN).get_attribute("aria-label") == "Collapse menu"
-    p.keyboard.press("Enter"); p.wait_for_timeout(250); p.evaluate("renderNav()"); assert active(p) == "collapse" and p.locator(BTN).get_attribute("aria-label") == "Expand menu" and p.locator(BTN).get_attribute("aria-pressed") == "true", "a re-render keeps focus and the state"
+    p.keyboard.press("Enter"); p.wait_for_timeout(250); p.evaluate("renderNav()"); assert active(p) == "collapse" and p.locator(BTN).get_attribute("aria-label") == "Expand menu" and p.locator(BTN).get_attribute("aria-pressed") is None and p.evaluate("localStorage.getItem('mc-menu')") == "rail", "a re-render keeps focus and the state"
     p.keyboard.press("Space"); p.wait_for_timeout(250); p.evaluate("renderNav()"); assert active(p) == "collapse" and abs(width(p) - 248) <= 1 and p.locator(BTN).get_attribute("title") == "Collapse menu"
     assert not p.errors, p.errors
 
@@ -94,3 +94,14 @@ def t_mcux121_contrast(b):   # the icon (resting and hovered) and the header tit
         assert p.locator("#nav .sidehead span").is_visible()
         bad = contrast_fails(p); assert not bad, (name, "menu texts incl. the header title", bad)
         assert not p.errors
+
+def t_mcux121_phone_focus_without_current_page(b):   # no highlighted item (a page the menu does not list): opening the phone menu still puts focus inside #nav, on Close menu
+    p = open_page(b, 390, **FIX); p.evaluate("tab='zzz'; renderNav()"); assert p.locator("#nav .nav.on").count() == 0
+    p.click("#menubtn"); p.wait_for_timeout(300); assert p.evaluate("document.getElementById('nav').contains(document.activeElement)"), ("focus must land inside the open menu", active(p))
+    assert active(p) == "menuclose", active(p)
+    p.keyboard.press("Tab"); assert p.evaluate("document.getElementById('nav').contains(document.activeElement)") and active(p) == "tv", active(p)
+
+def t_mcux121_narrowing_moves_focus(b):   # the window narrows to a phone while the collapse button has focus: focus moves to the menu button, not nowhere
+    p = open_page(b, 1280, **FIX); p.focus(BTN); assert active(p) == "collapse"
+    p.set_viewport_size({"width": 390, "height": 844}); p.wait_for_timeout(300); assert active(p) == "menubtn", active(p)
+    assert not p.errors, p.errors

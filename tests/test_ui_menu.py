@@ -72,9 +72,10 @@ def t_mcux3_2_ac1(b):   # the menu items, counts, Requests badge, disk meter and
 
 def t_mcux3_2_ac2(b):   # the 72 px rail: remembered, labelled for assistive tech, --menu-w follows
     p = open_page(b, 1280); assert abs(box(p, "#nav")["width"] - 248) <= 1 and menu_w(p) == "248px", (box(p, "#nav"), menu_w(p))
-    btn = p.get_by_role("button", name="Collapse menu"); assert btn.is_visible() and btn.get_attribute("aria-pressed") == "false"; btn.click(); p.wait_for_timeout(250)
+    btn = p.get_by_role("button", name="Collapse menu"); assert btn.is_visible() and btn.get_attribute("title") == "Collapse menu"; btn.click();   # MCUX121: no aria-pressed any more, the name says what a click does
+    p.wait_for_timeout(250)
     assert abs(box(p, "#nav")["width"] - 72) <= 1 and menu_w(p) == "72px", (box(p, "#nav"), menu_w(p))
-    assert p.evaluate("localStorage.getItem('mc-menu')") == "rail" and p.get_by_role("button", name="Expand menu").get_attribute("aria-pressed") == "true"   # MCUX121: the name follows the state
+    assert p.evaluate("localStorage.getItem('mc-menu')") == "rail" and p.get_by_role("button", name="Expand menu").get_attribute("title") == "Expand menu"   # MCUX121: the name follows the state
     assert p.evaluate("[...document.querySelectorAll('#nav .nav')].every(e=>e.querySelector('span').getClientRects().length===0)"), "labels hidden in the rail"
     got = p.eval_on_selector_all("#nav .nav", "els=>els.map(e=>[e.getAttribute('aria-label')||'',e.title])"); assert len(got) == 6 and all(a and t for a, t in got), got
     assert [a.split(",")[0] for a, t in got] == LABELS and [t for a, t in got] == LABELS, got

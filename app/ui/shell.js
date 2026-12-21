@@ -6,9 +6,9 @@ const MI={folder:'<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1
 const msvg=k=>'<svg viewBox="0 0 24 24" aria-hidden="true">'+MI[k]+'</svg>';
 function menuW(){document.documentElement.style.setProperty('--menu-w',MQ.matches?'0px':rail?'72px':'248px'); $('app').classList.toggle('rail',rail&&!MQ.matches); $('nav').inert=MQ.matches}   // inert: the closed phone panel is off screen, out of the tab order and out of the reading order
 function setMenu(open,back){menuOpen=open&&MQ.matches; $('app').classList.toggle('menu-open',menuOpen); $('nav').inert=MQ.matches&&!menuOpen; $('main').inert=menuOpen; menuOpen?$('main').setAttribute('aria-hidden','true'):$('main').removeAttribute('aria-hidden'); document.body.style.overflow=menuOpen?'hidden':''; $('menubtn').setAttribute('aria-expanded',menuOpen);
- if(menuOpen){const n=$('nav'); (n.querySelector('.nav.on')||n.querySelector('button')).focus()} else if(back&&MQ.matches)$('menubtn').focus()}
+ if(menuOpen){const n=$('nav'); (n.querySelector('.nav.on')||$('menuclose')).focus()} else if(back&&MQ.matches)$('menubtn').focus()}   // no highlighted page: Close menu (the first button is the collapse control, hidden on a phone)
 $('menubtn').onclick=()=>setMenu(!menuOpen); $('navscrim').onclick=()=>setMenu(false,true);
-MQ.addEventListener('change',()=>{menuW(); setMenu(false)}); menuW();
+MQ.addEventListener('change',()=>{const f=document.activeElement; if(MQ.matches&&f&&f.dataset&&f.dataset.k==='collapse'&&$('nav').contains(f))$('menubtn').focus(); menuW(); setMenu(false)}); menuW();   // narrowing to a phone hides the collapse button: keep focus on the menu button
 document.addEventListener('keydown',e=>{if(!menuOpen)return; if(e.key==='Escape'){e.stopImmediatePropagation(); e.preventDefault(); setMenu(false,true)}
  else if(e.key==='Tab'){const f=[...$('nav').querySelectorAll('button')].filter(b=>b.getClientRects().length), i=f.indexOf(document.activeElement); if(i<0||(e.shiftKey&&i===0)||(!e.shiftKey&&i===f.length-1)){e.preventDefault(); f[e.shiftKey?f.length-1:0].focus()}}},true);
 function renderNav(){
@@ -21,7 +21,7 @@ function renderNav(){
  item('organise','Organise','folder'); if(seerrInfo.set)item('requests','Requests','req',seerrInfo.failed>0?seerrInfo.failed:null,true); item('settings','Settings','gear');
  const head=h('div',{className:'sidehead'},h('span',{textContent:'Media Cleaner'})), x=btn('close','Close menu','mbtn',()=>setMenu(false,true)); x.id='menuclose'; x.innerHTML=msvg('x');
  // MC-UX-3.1: the collapse control is a small icon in the header (not a row under the pages, where it read as one more page). Name and tooltip follow the state.
- const col=btn('collapse','','cbtn',()=>{rail=!rail; try{rail?localStorage.setItem('mc-menu','rail'):localStorage.removeItem('mc-menu')}catch(e){} paint(); menuW()}), paint=()=>{const t=rail?'Expand menu':'Collapse menu'; col.setAttribute('aria-label',t); col.title=t; col.setAttribute('aria-pressed',rail)};
+ const col=btn('collapse',rail?'Expand menu':'Collapse menu','cbtn',()=>{rail=!rail; try{rail?localStorage.setItem('mc-menu','rail'):localStorage.removeItem('mc-menu')}catch(e){} paint(); menuW()}), paint=()=>{const t=rail?'Expand menu':'Collapse menu'; col.setAttribute('aria-label',t); col.title=t};
  paint(); col.innerHTML=msvg('panel'); head.append(col,x);
  const pct=disk.total?Math.round(100*disk.used/disk.total):0, ver=versionInfo&&versionInfo.number?'Version '+versionInfo.number:'Version unknown';
  const foot=h('div',{className:'mfoot'}); foot.innerHTML='<div class="disk"><div class="dt"><span class="lbl">Media disk</span><span class="lbl">'+pct+' %</span></div><div class="meter" role="img" aria-label="'+pct+' percent of the media disk is used"><i style="width:'+pct+'%"></i></div><div class="ds">'+pct+' % used · '+((disk.total-disk.used)/1e12).toFixed(1)+' TB free</div></div><div class="ver">'+msvg('drive')+'<span class="lbl"><b>Media Cleaner</b><span></span></span></div>';
