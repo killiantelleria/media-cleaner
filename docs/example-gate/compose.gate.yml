@@ -1,0 +1,33 @@
+# Sign-in gate for Media Cleaner: Caddy with a password, over HTTPS. Use together with ../../docker-compose.yml:
+#   docker compose -f docker-compose.yml -f docs/example-gate/compose.gate.yml up -d --build
+# Paths below are relative to the repository folder. Only the gate publishes a port.
+services:
+  media-cleaner:
+    networks:
+      gate:
+        aliases: [cleaner-app]
+
+  gate:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["8787:8787"]
+    environment:
+      GATE_HOST: ${GATE_HOST:?set it in .env}
+      GATE_USER: ${GATE_USER:?set it in .env}
+      GATE_HASH: ${GATE_HASH:?set it in .env}
+    volumes:
+      - ./docs/example-gate/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./docs/example-gate/knas:/srv/knas:ro
+      - gate-data:/data
+    networks:
+      gate:
+        ipv4_address: 172.30.77.10   # must equal TRUSTED_GATE
+
+networks:
+  gate:
+    ipam:
+      config:
+        - subnet: 172.30.77.0/24
+
+volumes:
+  gate-data:
