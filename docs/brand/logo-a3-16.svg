@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="Media Cleaner">
+  <defs><linearGradient id="ga3-16" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4f46e5"/><stop offset="1" stop-color="#3730a3"/></linearGradient></defs>
+  <rect width="128" height="128" rx="28" fill="url(#ga3-16)"/>
+  <rect x="24" y="16" width="80" height="16" rx="4" fill="#fff"/><rect x="24" y="48" width="80" height="16" rx="4" fill="#fff"/><rect x="32" y="88" width="80" height="24" rx="6" fill="#fbbf24" transform="rotate(-8 72 100)"/>
+</svg>
