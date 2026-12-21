@@ -19,6 +19,7 @@ TMDB_KEY = os.environ.get("TMDB_API_KEY", "")            # optional: your own fr
 # readable by the cleaner only, never sent back to the page); the SEERR_URL, SEERR_API_KEY, PLEX_URL and PLEX_TOKEN
 # environment variables still work as a fallback.
 SECRET_ENV = {"seerrUrl": "SEERR_URL", "seerrKey": "SEERR_API_KEY", "plexUrl": "PLEX_URL", "plexToken": "PLEX_TOKEN"}
+KEY_URL = {"seerrKey": "seerrUrl", "plexToken": "plexUrl"}  # each key belongs to one address
 ONLINE = os.environ.get("POSTERS_ONLINE", "1") == "1"    # 0 = never contact the internet
 READ_ONLY = os.environ.get("READ_ONLY", "0") == "1"      # 1 = look only, refuse every change
 HOST = os.environ.get("HOST", "0.0.0.0")
@@ -142,26 +143,53 @@ DEFAULTS = {
 LOCK = threading.RLock()
 
 
-def secret(name):
-    """A connection value: the one saved in Settings wins, else the environment variable."""
-    value = ""
+def same_address(a, b):
+    """Whether two addresses lead to the same place: case of scheme and host, a default port and trailing slashes do not count."""
+    def parts(url):
+        url = url.strip().rstrip("/")
+        try:
+            u = urllib.parse.urlsplit(url)
+            port = None if u.port == {"http": 80, "https": 443}.get(u.scheme) else u.port
+        except ValueError:
+            return url
+        return u.scheme, u.netloc.rpartition("@")[0], u.hostname, port, u.path.rstrip("/"), u.query, u.fragment
+    return parts(a) == parts(b)
+
+
+def saved_secrets():
     try:
         with open(os.path.join(CONFIG, "secrets.json"), encoding="utf-8") as f:
-            value = str(json.load(f).get(name) or "")
-    except (OSError, ValueError):
-        pass
-    value = value or os.environ.get(SECRET_ENV[name], "")
+            return {k: str(v) for k, v in json.load(f).items() if k in SECRET_ENV}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def secret(name, have=None):
+    """A connection value: the one saved in Settings wins, else the environment variable.
+    A key or token from the environment counts only while the address in use is the environment's one."""
+    have = saved_secrets() if have is None else have
+    value = have.get(name) or ""
+    if not value:
+        value = os.environ.get(SECRET_ENV[name], "")
+        if value and name in KEY_URL:
+            url_name = KEY_URL[name]
+            env_url = os.environ.get(SECRET_ENV[url_name], "")
+            if not env_url or not same_address(secret(url_name, have), env_url):
+                return ""
     return value.rstrip("/") if name.endswith("Url") else value
 
 
+def address_and_key(url_name, key_name):
+    """Both from one reading of the file, so a save in between never pairs an old key with a new address."""
+    have = saved_secrets()
+    return secret(url_name, have), secret(key_name, have)
+
+
 def save_secrets(raw):
-    """Keep what the page sent. A blank key means 'leave it as it is'; 'clear' lists the ones to forget. Nothing is logged."""
-    have = {}
-    try:
-        with open(os.path.join(CONFIG, "secrets.json"), encoding="utf-8") as f:
-            have = {k: str(v) for k, v in json.load(f).items() if k in SECRET_ENV}
-    except (OSError, ValueError):
-        pass
+    """Keep what the page sent. A blank key means 'leave it as it is', unless the address changes: then the saved key is
+    dropped. 'clear' lists the ones to forget. Nothing is logged."""
+    have = saved_secrets()
+    before = {name: secret(name, have) for name in SECRET_ENV}
     errors = []
     for name in SECRET_ENV:
         if name in (raw.get("clear") or []):
@@ -178,6 +206,15 @@ def save_secrets(raw):
             have[name] = value.rstrip("/") if name.endswith("Url") else value
     if errors:
         return {"done": 0, "errors": errors[:1]}
+    notes = []
+    for key_name, url_name in KEY_URL.items():
+        typed = str(raw.get(key_name) or "").strip() and key_name not in (raw.get("clear") or [])
+        moved = before[url_name] and not same_address(before[url_name], secret(url_name, have))
+        if typed or not moved:
+            continue
+        have.pop(key_name, None)
+        if before[key_name] and not secret(key_name, have) and key_name not in (raw.get("clear") or []):
+            notes.append("The %s address changed: enter the %s again" % (("Seerr", "API key") if key_name == "seerrKey" else ("Plex", "token")))
     os.makedirs(CONFIG, exist_ok=True)
     path = os.path.join(CONFIG, "secrets.json")
     fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -187,7 +224,7 @@ def save_secrets(raw):
     os.chmod(path, 0o600)
     SEERR_COUNT.clear()
     log.info("connection settings saved (%s)", ", ".join(sorted(have)) or "none")
-    return {"done": 1, "errors": []}
+    return {"done": 1, "errors": [], **({"note": ". ".join(notes)} if notes else {})}
 
 
 def connections():
@@ -347,8 +384,10 @@ RETRY_LOCK = threading.Lock()
 
 
 def seerr_api(method, path, url=None, key=None, timeout=90):
-    request = urllib.request.Request((url or secret("seerrUrl")) + "/api/v1" + path, method=method, data=b"{}" if method == "POST" else None,
-                                     headers={"X-Api-Key": key or secret("seerrKey"), "Accept": "application/json",
+    if not url:
+        url, key = address_and_key("seerrUrl", "seerrKey")
+    request = urllib.request.Request(url + "/api/v1" + path, method=method, data=b"{}" if method == "POST" else None,
+                                     headers={"X-Api-Key": key, "Accept": "application/json",
                                               "Content-Type": "application/json", "User-Agent": "media-cleaner/1.0"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read(5 * MB) or b"{}")
@@ -368,7 +407,7 @@ def typed_or_saved(body, url_name, key_name, label):
     """The address and key to test: what is typed in the boxes, else what is saved. Returns (url, key, error)."""
     url = str(body.get(url_name) or "").strip().rstrip("/") or secret(url_name)
     key = str(body.get(key_name) or "").strip()
-    if not key and url == secret(url_name):  # a saved key is only ever sent to the address it was saved with
+    if not key and same_address(url, secret(url_name)):  # a saved key is only ever sent to the address it was saved with
         key = secret(key_name)
     if not re.match(r"^https?://[^\s/]+(:\d{1,5})?(/\S*)?$", url):
         return "", "", "%s address must look like http://192.168.1.20:5055" % label
@@ -802,13 +841,13 @@ def everything():
 
 
 # --- telling Plex (optional) ---------------------------------------------------
-def plex_trash(keys, head):
+def plex_trash(url, keys, head):
     """When Plex has finished rescanning, empty the trash of those libraries: the entries of files that are gone
     (parts that were joined, copies that were cleaned) go, and nothing that still has a file on disk is touched."""
     time.sleep(5)
     for _ in range(120):  # up to 10 minutes of scanning
         try:
-            acts = json.loads(fetch(secret("plexUrl") + "/activities", headers=head))["MediaContainer"].get("Activity", [])
+            acts = json.loads(fetch(url + "/activities", headers=head))["MediaContainer"].get("Activity", [])
         except Exception:
             break
         if not any(str(a.get("type", "")).startswith("library.update") for a in acts):
@@ -816,7 +855,7 @@ def plex_trash(keys, head):
         time.sleep(5)
     for key in keys:
         try:
-            fetch("%s/library/sections/%s/emptyTrash" % (secret("plexUrl"), key), headers=head, method="PUT")
+            fetch("%s/library/sections/%s/emptyTrash" % (url, key), headers=head, method="PUT")
             log.info("plex trash emptied for library %s", key)
         except Exception as e:
             log.warning("plex empty trash failed for library %s: %s", key, str(e)[:160])
@@ -824,22 +863,23 @@ def plex_trash(keys, head):
 
 def plex_scan(library=None, trash=False):
     """Ask Plex to rescan its movie and/or show libraries. The token goes in a header and is never shown."""
-    if not secret("plexUrl") or not secret("plexToken"):
+    url, token = address_and_key("plexUrl", "plexToken")
+    if not url or not token:
         return {"done": 0, "errors": ["Plex is not set up (Settings > Connections)"]}
-    head = {"Accept": "application/json", "X-Plex-Token": secret("plexToken")}
+    head = {"Accept": "application/json", "X-Plex-Token": token}
     try:
-        sections = json.loads(fetch(secret("plexUrl") + "/library/sections", headers=head))["MediaContainer"].get("Directory", [])
+        sections = json.loads(fetch(url + "/library/sections", headers=head))["MediaContainer"].get("Directory", [])
         wanted = {"movies": ["movie"], "tv": ["show"], None: ["movie", "show"]}[library]
         count, clear = 0, []
         for s in sections:
             if s.get("type") in wanted:
-                fetch("%s/library/sections/%s/refresh" % (secret("plexUrl"), s["key"]), headers=head)
+                fetch("%s/library/sections/%s/refresh" % (url, s["key"]), headers=head)
                 count += 1
                 folder = os.path.join(DATA, LIBRARIES["movies" if s["type"] == "movie" else "tv"])
                 if os.path.isdir(folder) and os.listdir(folder):  # never empty the trash when the library folder looks unmounted
                     clear.append(s["key"])
         if trash and clear:
-            threading.Thread(target=plex_trash, args=(clear, head), daemon=True).start()
+            threading.Thread(target=plex_trash, args=(url, clear, head), daemon=True).start()
         log.info("plex rescan asked for %d libraries", count)
         return {"done": count, "errors": []}
     except Exception as e:
@@ -1198,9 +1238,10 @@ def fetch(url, limit=5 * MB, headers={}, method=None):
 def look_up(library, title, year):
     """Return (official title, year, poster URL) or None."""
     q = urllib.parse.quote(title)
-    if secret("seerrUrl") and secret("seerrKey"):
+    url, key = address_and_key("seerrUrl", "seerrKey")
+    if url and key:
         wanted = "tv" if library == "tv" else "movie"
-        results = json.loads(fetch(secret("seerrUrl") + "/api/v1/search?query=" + q, headers={"X-Api-Key": secret("seerrKey")}))["results"]
+        results = json.loads(fetch(url + "/api/v1/search?query=" + q, headers={"X-Api-Key": key}))["results"]
         hits = [r for r in results if r.get("mediaType") == wanted and r.get("posterPath")]
         if year and library == "movies":
             hits.sort(key=lambda r: not (r.get("releaseDate") or "").startswith(year))
