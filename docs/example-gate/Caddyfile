@@ -1,0 +1,25 @@
+{
+	# lets browsers that connect by IP address get the certificate
+	default_sni {$GATE_HOST}
+}
+
+https://{$GATE_HOST}:8787 {
+	tls internal
+
+	# every request, including the files below, needs the password
+	basic_auth {
+		{$GATE_USER} {$GATE_HASH}
+	}
+
+	handle_path /_knas/* {
+		root * /srv/knas
+		file_server
+	}
+
+	handle {
+		reverse_proxy cleaner-app:8787 {
+			# replaces anything the browser sent
+			header_up Remote-User {http.auth.user.id}
+		}
+	}
+}
