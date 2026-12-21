@@ -1,18 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="Media Cleaner">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#6366f1"/>
-      <stop offset="1" stop-color="#3730a3"/>
-    </linearGradient>
-  </defs>
-  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
-  <!-- film frame -->
-  <rect x="24" y="30" width="62" height="68" rx="10" fill="none" stroke="#fff" stroke-width="7"/>
-  <g fill="#fff">
-    <rect x="33" y="40" width="7" height="9" rx="2"/><rect x="33" y="59" width="7" height="9" rx="2"/><rect x="33" y="78" width="7" height="9" rx="2"/>
-  </g>
-  <path d="M52 52 L72 64 L52 76 Z" fill="#fff" stroke="#fff" stroke-width="4" stroke-linejoin="round"/>
-  <!-- sparkle: cleaned -->
-  <path d="M97 16 C99 30 104 35 118 37 C104 39 99 44 97 58 C95 44 90 39 76 37 C90 35 95 30 97 16 Z" fill="#fde68a" stroke="#3f38b4" stroke-width="5" stroke-linejoin="round" paint-order="stroke"/>
-  <circle cx="106" cy="76" r="6" fill="#fde68a"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 64 64" role="img" aria-label="Media Cleaner"><defs><linearGradient id="t" x1="0" y1="0" x2="0.6" y2="1"><stop offset="0" stop-color="#5B54F0"/><stop offset="1" stop-color="#3A2FC0"/></linearGradient><linearGradient id="a" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FCC934"/><stop offset="1" stop-color="#F5A30B"/></linearGradient><filter id="s" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="1.2" stdDeviation="1.2" flood-color="#1E1773" flood-opacity="0.45"/></filter></defs>
+<mask id="m"><rect width="64" height="64" fill="#fff"/><g fill="#000" stroke="#000" stroke-width="0.8" stroke-linejoin="round"><path d="M15.5 14.4 v5.2 l4.4-2.6z"/><path d="M15.5 44.4 v5.2 l4.4-2.6z"/></g></mask>
+<mask id="m2"><rect width="64" height="64" fill="#fff"/><path d="M27.5 29.4 v5.2 l4.4-2.6z" fill="#000" stroke="#000" stroke-width="0.8" stroke-linejoin="round"/></mask>
+<rect x="2" y="2" width="60" height="60" rx="14" fill="url(#t)"/><rect x="2.5" y="2.5" width="59" height="59" rx="13.5" fill="none" stroke="#fff" stroke-opacity="0.14"/>
+<g fill="#fff" mask="url(#m)"><rect x="11" y="11" width="36" height="12" rx="3.5"/><rect x="11" y="41" width="36" height="12" rx="3.5"/></g>
+<g stroke="#fff" stroke-opacity="0.55" stroke-width="2" stroke-linecap="round"><path d="M10 29h7"/><path d="M13 35h4"/></g>
+<g filter="url(#s)"><rect x="23" y="26" width="36" height="12" rx="3.5" fill="url(#a)" mask="url(#m2)"/></g>
 </svg>

@@ -6,6 +6,8 @@ instant, restorable). Only "Delete for good" erases, and only inside JUNK.
 Standard library only.
 """
 import datetime, gzip, logging, logging.handlers, traceback, hashlib, hmac, json, os, re, shutil, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
+import getpass, ipaddress, secrets, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor, wait
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DATA = os.path.realpath(os.environ.get("DATA_DIR", "/data"))
@@ -13,19 +15,25 @@ JUNK = os.path.join(DATA, "_junk")
 LIBRARIES = {"tv": os.environ.get("TV_DIR", "media/tv"), "movies": os.environ.get("MOVIES_DIR", "media/movies")}
 CONFIG = os.environ.get("CONFIG_DIR", "/config")          # settings, run log, poster cache
 TMDB_KEY = os.environ.get("TMDB_API_KEY", "")            # optional: your own free TMDB key
-SEERR_URL = os.environ.get("SEERR_URL", "").rstrip("/")  # optional: ask your own Seerr (no TMDB key needed)
-SEERR_KEY = os.environ.get("SEERR_API_KEY", "")
-PLEX_URL = os.environ.get("PLEX_URL", "").rstrip("/")     # optional: tell Plex to rescan after changes
-PLEX_TOKEN = os.environ.get("PLEX_TOKEN", "")
+# Seerr and Plex are optional. Their address and key are typed in Settings > Connections (kept in CONFIG/secrets.json,
+# readable by the cleaner only, never sent back to the page); the SEERR_URL, SEERR_API_KEY, PLEX_URL and PLEX_TOKEN
+# environment variables still work as a fallback.
+SECRET_ENV = {"seerrUrl": "SEERR_URL", "seerrKey": "SEERR_API_KEY", "plexUrl": "PLEX_URL", "plexToken": "PLEX_TOKEN"}
+KEY_URL = {"seerrKey": "seerrUrl", "plexToken": "plexUrl"}  # each key belongs to one address
 ONLINE = os.environ.get("POSTERS_ONLINE", "1") == "1"    # 0 = never contact the internet
 READ_ONLY = os.environ.get("READ_ONLY", "0") == "1"      # 1 = look only, refuse every change
 HOST = os.environ.get("HOST", "0.0.0.0")
 UI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html")
 # Sign-in is done by the kNAS gate (Caddy + knas-auth) in front of this app: the gate checks the browser session or the
 # script token and passes the user in Remote-User. Only requests from the gate's address are believed; this container
-# publishes no port, so nothing else can reach it. Empty TRUSTED_GATE = every request is refused.
+# publishes no port, so nothing else can reach it. With TRUSTED_GATE empty the optional password login below applies;
+# without that either, every request is refused.
 TRUSTED_GATE = {x.strip() for x in os.environ.get("TRUSTED_GATE", "").split(",") if x.strip()}
 PORT = int(os.environ.get("PORT", "8787"))
+COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "0") == "1"   # password login behind HTTPS
+ALLOWED_HOSTS = {x.strip().lower() for x in os.environ.get("ALLOWED_HOSTS", "").split(",") if x.strip()}   # password login: names the page may be opened as
+VERSION_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")   # committed: "1.1.0"
+BUILD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "BUILD")       # written by the deploy step, never committed: "<sha> <YYYY-MM-DD HH:MM>"
 
 VIDEO = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".ts", ".mpg", ".m2ts", ".iso"}
 SUBS = {".srt", ".sub", ".idx", ".ass", ".ssa", ".smi", ".vtt"}
@@ -126,12 +134,103 @@ DEFAULTS = {
     "limit": 2000,                    # a scheduled run stops if it would move more than this
     "plexTrash": True,                # after the rescan, empty Plex's trash so replaced and removed files stop showing as Unavailable
     "plexAuto": True,                 # tell Plex to rescan after the cleaner changes files (when Plex is set up)
+    "seerrRetry": {"on": True, "time": "08:00"},  # once a day, send again the requests Seerr marked FAILED (when Seerr is set up)
     "dupGood": [720, 1080],           # which duplicate to suggest keeping: these resolutions are equally good
     "dupSource": True,                # ... then the better source: BluRay and WEB-DL over an HDTV capture (after the encoding)
     "dupHevc": True,                  # ... then prefer the HEVC (x265) encoding
     "dupSize": "smaller",             # ... then keep the smaller or the larger file
 }
 LOCK = threading.RLock()
+
+
+def same_address(a, b):
+    """Whether two addresses lead to the same place: case of scheme and host, a default port and trailing slashes do not count."""
+    def parts(url):
+        url = url.strip().rstrip("/")
+        try:
+            u = urllib.parse.urlsplit(url)
+            port = None if u.port == {"http": 80, "https": 443}.get(u.scheme) else u.port
+        except ValueError:
+            return url
+        return u.scheme, u.netloc.rpartition("@")[0], u.hostname, port, u.path.rstrip("/"), u.query, u.fragment
+    return parts(a) == parts(b)
+
+
+def saved_secrets():
+    try:
+        with open(os.path.join(CONFIG, "secrets.json"), encoding="utf-8") as f:
+            return {k: str(v) for k, v in json.load(f).items() if k in SECRET_ENV}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def secret(name, have=None):
+    """A connection value: the one saved in Settings wins, else the environment variable.
+    A key or token from the environment counts only while the address in use is the environment's one."""
+    have = saved_secrets() if have is None else have
+    value = have.get(name) or ""
+    if not value:
+        value = os.environ.get(SECRET_ENV[name], "")
+        if value and name in KEY_URL:
+            url_name = KEY_URL[name]
+            env_url = os.environ.get(SECRET_ENV[url_name], "")
+            if not env_url or not same_address(secret(url_name, have), env_url):
+                return ""
+    return value.rstrip("/") if name.endswith("Url") else value
+
+
+def address_and_key(url_name, key_name):
+    """Both from one reading of the file, so a save in between never pairs an old key with a new address."""
+    have = saved_secrets()
+    return secret(url_name, have), secret(key_name, have)
+
+
+def save_secrets(raw):
+    """Keep what the page sent. A blank key means 'leave it as it is', unless the address changes: then the saved key is
+    dropped. 'clear' lists the ones to forget. Nothing is logged."""
+    have = saved_secrets()
+    before = {name: secret(name, have) for name in SECRET_ENV}
+    errors = []
+    for name in SECRET_ENV:
+        if name in (raw.get("clear") or []):
+            have.pop(name, None)
+            continue
+        value = str(raw.get(name) or "").strip()
+        if not value:
+            continue
+        if name.endswith("Url") and not re.match(r"^https?://[^\s/]+(:\d{1,5})?(/\S*)?$", value):
+            errors.append("%s must look like http://192.168.1.20:5055" % ("Seerr address" if name == "seerrUrl" else "Plex address"))
+        elif not name.endswith("Url") and (len(value) > 300 or re.search(r"\s", value)):
+            errors.append("That key has spaces or is too long")
+        else:
+            have[name] = value.rstrip("/") if name.endswith("Url") else value
+    if errors:
+        return {"done": 0, "errors": errors[:1]}
+    notes = []
+    for key_name, url_name in KEY_URL.items():
+        typed = str(raw.get(key_name) or "").strip() and key_name not in (raw.get("clear") or [])
+        moved = before[url_name] and not same_address(before[url_name], secret(url_name, have))
+        if typed or not moved:
+            continue
+        have.pop(key_name, None)
+        if before[key_name] and not secret(key_name, have) and key_name not in (raw.get("clear") or []):
+            notes.append("The %s address changed: enter the %s again" % (("Seerr", "API key") if key_name == "seerrKey" else ("Plex", "token")))
+    os.makedirs(CONFIG, exist_ok=True)
+    path = os.path.join(CONFIG, "secrets.json")
+    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(have, f)
+    os.replace(path + ".tmp", path)
+    os.chmod(path, 0o600)
+    SEERR_COUNT.clear()
+    log.info("connection settings saved (%s)", ", ".join(sorted(have)) or "none")
+    return {"done": 1, "errors": [], **({"note": ". ".join(notes)} if notes else {})}
+
+
+def connections():
+    """What the page may know: addresses and whether a key exists, never the keys."""
+    return {"seerrUrl": secret("seerrUrl"), "seerrSet": bool(secret("seerrUrl") and secret("seerrKey")),
+            "plexUrl": secret("plexUrl"), "plexSet": bool(secret("plexUrl") and secret("plexToken"))}
 
 
 def read_json(name, default):
@@ -183,6 +282,11 @@ def clean_settings(raw):
         s["plexTrash"] = bool(raw["plexTrash"])
     if "plexAuto" in raw:
         s["plexAuto"] = bool(raw["plexAuto"])
+    retry = raw.get("seerrRetry")
+    if isinstance(retry, dict):
+        s["seerrRetry"]["on"] = bool(retry.get("on"))
+        if re.match(r"^([01]\d|2[0-3]):[0-5]\d$", str(retry.get("time"))):
+            s["seerrRetry"]["time"] = retry["time"]
     if "dupSource" in raw:
         s["dupSource"] = bool(raw["dupSource"])
     if "dupHevc" in raw:
@@ -205,19 +309,46 @@ def next_run(plan, after):
     return moment
 
 
-def run_auto(how):
-    """Move everything low risk to junk, then purge old junk if asked. Returns the log entry."""
+def low_risk_plan(s):
+    """What a clean run would move to junk: {library: [paths]}, from the saved settings 's'."""
+    plan = {}
+    for library in LIBRARIES:
+        items = scan(library)
+        dups = {i["path"] for i in items if i["cat"] == "dup"}
+        plan[library] = [i["path"] for i in items if s["low"].get(i["cat"]) and i["path"] not in dups]
+    return plan
+
+
+def clean_preview():
+    """Read-only: what 'Run low-risk clean now' would do with the saved settings. 'moves' go to junk and can be restored; 'deletes' are files
+    already in junk for longer than the purge days, which the same run erases for good (the test is the one delete_junk uses)."""
+    with LOCK:
+        s = settings()
+        total = sum(map(len, low_risk_plan(s).values()))
+        over = total > s["limit"]
+        gone = junk_older_than(s["purgeDays"]) if s["purgeDays"] else []
+        return {"moves": 0 if over else total, "overLimit": total if over else 0, "limit": s["limit"], "purgeDays": s["purgeDays"],
+                "deletes": len(gone), "deleteSize": sum(i["size"] for i in gone)}
+
+
+STALE_NOTE = "More files are now due for deletion than the dialog showed. Open Clean now again."
+
+
+def run_auto(how, expect_deletes=None):
+    """Move everything low risk to junk, then purge old junk if asked. Returns the log entry.
+    expect_deletes: what the Clean now dialog said it would erase. If more is due now, the whole run is skipped (stale)."""
     with LOCK:
         s = settings()
         entry = {"when": datetime.datetime.now().strftime("%d %b %Y %H:%M"), "how": how, "moved": 0, "deleted": 0, "note": ""}
         if READ_ONLY:
             entry["note"] = "preview mode: nothing was changed"
             return entry
-        plan = {}
-        for library in LIBRARIES:
-            items = scan(library)
-            dups = {i["path"] for i in items if i["cat"] == "dup"}
-            plan[library] = [i["path"] for i in items if s["low"].get(i["cat"]) and i["path"] not in dups]
+        now = time.time()  # one cutoff for the check and the purge
+        if how == "run now" and expect_deletes is not None and s["purgeDays"] and len(junk_older_than(s["purgeDays"], now)) > expect_deletes:
+            entry["note"], entry["stale"] = STALE_NOTE, True
+            log.info("clean now refused: more files due for deletion than the dialog showed (%d)", expect_deletes)
+            return entry
+        plan = low_risk_plan(s)
         total = sum(map(len, plan.values()))
         if total > s["limit"]:
             entry["note"] = "stopped: %d files is over the limit of %d. Check the list by hand." % (total, s["limit"])
@@ -228,7 +359,7 @@ def run_auto(how):
                     entry["moved"] += result["done"]
                     entry["note"] = entry["note"] or "; ".join(result["errors"][:2])
         if s["purgeDays"]:
-            entry["deleted"] = delete_junk(s["purgeDays"])["done"]
+            entry["deleted"] = delete_junk(s["purgeDays"], now)["done"]
         write_json("runs.json", [entry] + read_json("runs.json", [])[:19])
         return entry
 
@@ -245,6 +376,231 @@ def scheduler():
                 log.info("scheduled run: %s", json.dumps(run_auto("schedule")))
         except Exception as e:  # keep the scheduler alive whatever happens
             log.exception("scheduler problem")
+        time.sleep(30)
+
+
+# --- Seerr: send failed requests again (optional) ---------------------------------
+RETRY_LOCK = threading.Lock()
+
+
+def seerr_api(method, path, url=None, key=None, timeout=90):
+    if not url:
+        url, key = address_and_key("seerrUrl", "seerrKey")
+    request = urllib.request.Request(url + "/api/v1" + path, method=method, data=b"{}" if method == "POST" else None,
+                                     headers={"X-Api-Key": key, "Accept": "application/json",
+                                              "Content-Type": "application/json", "User-Agent": "media-cleaner/1.0"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read(5 * MB) or b"{}")
+
+
+def seerr_error_text(e):
+    """Plain English for a failed call to Seerr: never the raw operating-system or Python text."""
+    if isinstance(e, urllib.error.HTTPError):
+        return "Seerr refused the key (%s)" % e.code if e.code in (401, 403) else "Seerr said %s" % e.code
+    reason = getattr(e, "reason", e)
+    if isinstance(e, TimeoutError) or isinstance(reason, TimeoutError) or "timed out" in str(reason):
+        return "Seerr took too long to answer"
+    return "Seerr did not answer (is it running? check the address)"
+
+
+def typed_or_saved(body, url_name, key_name, label):
+    """The address and key to test: what is typed in the boxes, else what is saved. Returns (url, key, error)."""
+    url = str(body.get(url_name) or "").strip().rstrip("/") or secret(url_name)
+    key = str(body.get(key_name) or "").strip()
+    if not key and same_address(url, secret(url_name)):  # a saved key is only ever sent to the address it was saved with
+        key = secret(key_name)
+    if not re.match(r"^https?://[^\s/]+(:\d{1,5})?(/\S*)?$", url):
+        return "", "", "%s address must look like http://192.168.1.20:5055" % label
+    if not key:
+        return "", "", ("Type the %s key too: the saved one is only sent to the saved address" if secret(key_name) else "%s key is empty") % label
+    return url, key, ""
+
+
+def test_seerr(body):
+    url, key, error = typed_or_saved(body, "seerrUrl", "seerrKey", "Seerr")
+    if error:
+        return {"done": 0, "errors": [error]}
+    try:
+        who = seerr_api("GET", "/auth/me", url, key)
+        failed = len(seerr_api("GET", "/request?filter=failed&take=50", url, key).get("results", []))
+        return {"done": 1, "errors": [], "who": who.get("displayName") or who.get("email") or "ok", "failed": failed}
+    except Exception as e:
+        return {"done": 0, "errors": [seerr_error_text(e)]}
+
+
+def test_plex(body):
+    url, token, error = typed_or_saved(body, "plexUrl", "plexToken", "Plex")
+    if error:
+        return {"done": 0, "errors": [error]}
+    try:
+        data = json.loads(fetch(url + "/library/sections", headers={"Accept": "application/json", "X-Plex-Token": token}))
+        return {"done": 1, "errors": [], "libraries": len(data["MediaContainer"].get("Directory", []))}
+    except urllib.error.HTTPError as e:
+        return {"done": 0, "errors": ["Plex answered, but refused the token (%s)" % e.code if e.code in (401, 403) else "Plex answered with an error (%s)" % e.code]}
+    except Exception as e:
+        return {"done": 0, "errors": ["Plex did not answer: %s" % getattr(e, "reason", e)]}
+
+
+def seerr_failed_page(timeout=90):
+    """(rows, total): the failed requests Seerr lists (50 at most) and how many there are in all. Also refreshes the badge count."""
+    data = seerr_api("GET", "/request?filter=failed&take=50&sort=added", timeout=timeout)
+    rows = [r for r in data.get("results", []) if isinstance(r, dict)]
+    total = (data.get("pageInfo") or {}).get("results")
+    total = total if isinstance(total, int) and not isinstance(total, bool) and total >= len(rows) else len(rows)
+    SEERR_COUNT["v"] = (secret("seerrUrl"), time.time(), total)
+    return rows, total
+
+
+def seerr_failed():
+    return seerr_failed_page()[0]
+
+
+def retry_failed(how, only=None):
+    """Ask Seerr to send each FAILED request again (or only request `only`). It never creates, approves, declines or deletes anything."""
+    entry = {"when": datetime.datetime.now().strftime("%d %b %Y %H:%M"), "how": how, "found": 0, "retried": 0, "stillFailed": 0, "note": ""}
+    if not (secret("seerrUrl") and secret("seerrKey")):
+        entry["note"] = "Seerr is not set up (Settings > Connections)"
+        return entry
+    if READ_ONLY:
+        entry["note"] = "preview mode: nothing was changed"
+        return entry
+    if not RETRY_LOCK.acquire(blocking=False):
+        entry["note"] = "a retry is already running"
+        return entry
+    reached = False
+    try:
+        failed = seerr_failed()
+        reached = True
+        if only is not None:
+            failed = [r for r in failed if r.get("id") == only]
+            if not failed:
+                entry["note"] = "That request is not in the failed list"
+                return entry
+            entry["how"] = "%s (request #%d)" % (how, only)
+        entry["found"] = len(failed)
+        problems = []
+        for r in failed:
+            try:
+                seerr_api("POST", "/request/%d/retry" % int(r["id"]))
+                entry["retried"] += 1
+            except Exception as e:
+                problems.append("#%s: %s" % (r.get("id"), seerr_error_text(e)))
+            time.sleep(1)
+        if failed:
+            time.sleep(5)
+            entry["stillFailed"] = seerr_failed_page()[1]
+        entry["note"] = "; ".join(problems[:2])
+    except Exception as e:
+        entry["note"] = seerr_error_text(e)
+        log.warning("seerr retry: %s", entry["note"])
+        SEERR_COUNT.clear()
+        if not reached:
+            return entry   # Seerr was never reached: no history row that reads "0 found, 0 sent again"
+    finally:
+        RETRY_LOCK.release()
+    write_json("seerr-retry.json", [entry] + read_json("seerr-retry.json", [])[:19])
+    return entry
+
+
+# --- the failed requests, for the Requests page ---------------------------------------
+TITLES = {}        # (type, tmdb id) -> (when, title, year): a title never changes, kept 10 minutes
+SEERR_COUNT = {}   # {"v": (url, at, value)}, swapped by one assignment: how many requests are failed, kept 60 seconds
+
+
+def within(seconds, fn):
+    """Run fn() and give up after `seconds`: returns (done, value). A stuck Seerr must never hold a page."""
+    box = []
+    def run():
+        try:
+            box.append(fn())
+        except Exception as e:
+            box.append(e)
+    worker = threading.Thread(target=run, daemon=True); worker.start(); worker.join(seconds)
+    return (True, box[0]) if box and not isinstance(box[0], Exception) else (False, box[0] if box else None)
+
+
+def seerr_title(kind, tmdb, timeout):
+    """(title, year) of a movie or show from Seerr; "TMDB <id>" when it cannot be found."""
+    hit = TITLES.get((kind, tmdb))
+    if hit and time.time() - hit[0] < 600:
+        return hit[1], hit[2]
+    try:
+        info = seerr_api("GET", "/%s/%s" % ("tv" if kind == "tv" else "movie", int(tmdb)), timeout=timeout)
+        title = info.get("name" if kind == "tv" else "title") or ""
+        year = str(info.get("firstAirDate" if kind == "tv" else "releaseDate") or "")[:4]
+        if title:
+            TITLES[(kind, tmdb)] = (time.time(), title, year)
+            return title, year
+    except Exception as e:
+        log.info("seerr title lookup %s %s: %s", kind, tmdb, getattr(e, "reason", e))
+    return "TMDB %s" % tmdb, ""
+
+
+def seerr_requests_view():
+    """What the Requests page shows: failed requests (newest first), the last runs, the next run. Always an answer."""
+    plan = settings()["seerrRetry"]
+    is_set = bool(secret("seerrUrl") and secret("seerrKey"))
+    view = {"set": is_set, "on": plan["on"], "failed": [], "error": "", "history": read_json("seerr-retry.json", [])[:20],
+            "next": next_run({"every": "daily", "day": 0, "time": plan["time"]}, datetime.datetime.now()).strftime("%a %d %b, %H:%M") if is_set and plan["on"] else ""}
+    if not is_set:
+        return view
+    try:
+        rows, total = seerr_failed_page(timeout=5)
+    except Exception as e:
+        view["error"] = seerr_error_text(e)
+        return view
+    if total > min(len(rows), 50):
+        view["total"] = total
+    deadline = time.time() + 8   # titles get 8 s from here, on top of the list call
+    rows = [r for r in rows if isinstance(r, dict)]
+    rows = sorted(rows, key=lambda r: (str(r.get("createdAt") or ""), r.get("id") or 0), reverse=True)[:50]
+    kinds = [("tv" if (r.get("type") or (r.get("media") or {}).get("mediaType")) == "tv" else "movie", (r.get("media") or {}).get("tmdbId")) for r in rows]
+    titles = {}
+    pool = ThreadPoolExecutor(8)
+    try:
+        futures = {k: pool.submit(seerr_title, k[0], k[1], 4) for k in set(kinds) if k[1] is not None}
+        wait(list(futures.values()), timeout=max(0, deadline - time.time()))
+        for k, f in futures.items():
+            if f.done() and not f.exception():
+                titles[k] = f.result()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    for r, k in zip(rows, kinds):
+        who = r.get("requestedBy") or {}
+        title, year = titles.get(k) or ("TMDB %s" % k[1] if k[1] is not None else "Request %s" % r.get("id"), "")
+        view["failed"].append({"id": r.get("id"), "title": title, "year": year, "type": k[0], "created": str(r.get("createdAt") or ""),
+                               "requestedBy": who.get("displayName") or who.get("username") or who.get("plexUsername") or ""})
+    return view
+
+
+def seerr_failed_count():
+    """How many requests Seerr marks failed, kept 60 s; None when Seerr is not set up or does not answer within 3 s."""
+    url = secret("seerrUrl")
+    if not (url and secret("seerrKey")):
+        return None
+    hit = SEERR_COUNT.get("v")   # one snapshot: a retry may clear the cache at any moment
+    if hit and hit[0] == url and time.time() - hit[1] < 60:
+        return hit[2]
+    done, count = within(3, lambda: seerr_failed_page(timeout=3)[1])
+    fresh = (url, time.time(), count if done else None)
+    SEERR_COUNT["v"] = fresh
+    return fresh[2]
+
+
+def seerr_scheduler():
+    due, seen = None, None
+    while True:
+        try:
+            plan = settings()["seerrRetry"]
+            daily = {"every": "daily", "day": 0, "time": plan["time"]}
+            if plan != seen:  # new or changed: wait for the next occurrence, do not run at once
+                seen, due = plan, next_run(daily, datetime.datetime.now())
+            if plan["on"] and datetime.datetime.now() >= due:
+                due = next_run(daily, datetime.datetime.now())
+                if secret("seerrUrl") and secret("seerrKey"):
+                    log.info("seerr retry: %s", json.dumps(retry_failed("schedule")))
+        except Exception:
+            log.exception("seerr scheduler problem")
         time.sleep(30)
 
 
@@ -405,8 +761,22 @@ def prune(folder, stop):
         folder = os.path.dirname(folder)
 
 
+def junk_stamp(stamp):
+    """The moment a file went to junk, from its junked.json stamp: epoch seconds as an int; 0 when there is no usable stamp (junk made by an older version, or a stamp that is not a number)."""
+    try:
+        t = int(float(stamp))
+        if t <= 0:
+            return 1  # a numeric stamp of 0 or less is the earliest moment: due now (the purge deletes it at once), never a promise of more time
+        datetime.date.fromtimestamp(t)  # rejects values no date can hold
+        return t
+    except (TypeError, ValueError, OverflowError, OSError):
+        return 0
+
+
 def junk_list():
-    items = []
+    items, stamps = [], read_json("junked.json", {})
+    if not isinstance(stamps, dict):
+        stamps = {}
     for folder, dirs, files in os.walk(JUNK):
         names = files if files or dirs or folder == JUNK else [""]  # "" = an empty folder that was cleaned
         for name in names:
@@ -416,8 +786,10 @@ def junk_list():
             parts = rel[len(LIBRARIES[lib]) + 1:].split("/")
             top = parts[0] if len(parts) > 1 or not name else os.path.splitext(parts[0])[0]
             title, year = title_of(top)
+            ts = junk_stamp(stamps.get(rel))  # junked: the day (shown in the drawer); junkedTs: the exact stamp, the page counts the days left from it
             items.append({"path": rel, "lib": lib, "group": title, "year": year, "folder": parts[0] if len(parts) > 1 else "",
-                          "name": "/".join(parts[1:]) or parts[0], "size": os.path.getsize(path) if name else 0, "cat": "junked"})
+                          "name": "/".join(parts[1:]) or parts[0], "size": os.path.getsize(path) if name else 0, "cat": "junked",
+                          "junked": datetime.date.fromtimestamp(ts).isoformat() if ts else "", "junkedTs": ts})
     return sorted(items, key=lambda i: i["path"].lower())
 
 
@@ -440,13 +812,28 @@ def ignore(library, paths, undo=False):
     return {"done": len(gone), "errors": [] if len(gone) == len(paths) else ["%d not found" % (len(paths) - len(gone))]}
 
 
+def version_info():
+    def line(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return f.readline().strip()
+        except OSError:
+            return ""
+    build, _, deployed = line(BUILD_FILE).partition(" ")
+    return {"number": line(VERSION_FILE), "build": build, "deployed": deployed.strip()}
+
+
 def everything():
     disk = shutil.disk_usage(DATA)
     began = time.time()
     data = {"tv": scan("tv"), "movies": scan("movies"), "junk": junk_list(),
             "disk": {"used": disk.used, "total": disk.total}, "readOnly": READ_ONLY,
             "settings": settings(), "runs": read_json("runs.json", [])[:5],
-            "plex": {"set": bool(PLEX_URL and PLEX_TOKEN)},
+            "plex": {"set": bool(secret("plexUrl") and secret("plexToken"))}, "conn": connections(),
+            "seerr": {"set": bool(secret("seerrUrl") and secret("seerrKey")), "last": (read_json("seerr-retry.json", [])[:1] or [None])[0],
+                      "next": next_run({"every": "daily", "day": 0, "time": settings()["seerrRetry"]["time"]}, datetime.datetime.now()).strftime("%a %d %b, %H:%M") if settings()["seerrRetry"]["on"] else "",
+                      "failed": seerr_failed_count()},
+            "version": version_info(),
             "ignored": [dict(v, path=k) for k, v in sorted(read_json("ignored.json", {}).items())],
             "next": next_run(settings()["schedule"], datetime.datetime.now()).strftime("%a %d %b, %H:%M") if settings()["schedule"]["on"] else ""}
     log.info("scan: tv %d, movies %d, junk %d files in %.1f s", len(data["tv"]), len(data["movies"]), len(data["junk"]), time.time() - began)
@@ -454,13 +841,13 @@ def everything():
 
 
 # --- telling Plex (optional) ---------------------------------------------------
-def plex_trash(keys, head):
+def plex_trash(url, keys, head):
     """When Plex has finished rescanning, empty the trash of those libraries: the entries of files that are gone
     (parts that were joined, copies that were cleaned) go, and nothing that still has a file on disk is touched."""
     time.sleep(5)
     for _ in range(120):  # up to 10 minutes of scanning
         try:
-            acts = json.loads(fetch(PLEX_URL + "/activities", headers=head))["MediaContainer"].get("Activity", [])
+            acts = json.loads(fetch(url + "/activities", headers=head))["MediaContainer"].get("Activity", [])
         except Exception:
             break
         if not any(str(a.get("type", "")).startswith("library.update") for a in acts):
@@ -468,7 +855,7 @@ def plex_trash(keys, head):
         time.sleep(5)
     for key in keys:
         try:
-            fetch("%s/library/sections/%s/emptyTrash" % (PLEX_URL, key), headers=head, method="PUT")
+            fetch("%s/library/sections/%s/emptyTrash" % (url, key), headers=head, method="PUT")
             log.info("plex trash emptied for library %s", key)
         except Exception as e:
             log.warning("plex empty trash failed for library %s: %s", key, str(e)[:160])
@@ -476,22 +863,23 @@ def plex_trash(keys, head):
 
 def plex_scan(library=None, trash=False):
     """Ask Plex to rescan its movie and/or show libraries. The token goes in a header and is never shown."""
-    if not PLEX_URL or not PLEX_TOKEN:
-        return {"done": 0, "errors": ["Plex is not set up (PLEX_URL and PLEX_TOKEN)"]}
-    head = {"Accept": "application/json", "X-Plex-Token": PLEX_TOKEN}
+    url, token = address_and_key("plexUrl", "plexToken")
+    if not url or not token:
+        return {"done": 0, "errors": ["Plex is not set up (Settings > Connections)"]}
+    head = {"Accept": "application/json", "X-Plex-Token": token}
     try:
-        sections = json.loads(fetch(PLEX_URL + "/library/sections", headers=head))["MediaContainer"].get("Directory", [])
+        sections = json.loads(fetch(url + "/library/sections", headers=head))["MediaContainer"].get("Directory", [])
         wanted = {"movies": ["movie"], "tv": ["show"], None: ["movie", "show"]}[library]
         count, clear = 0, []
         for s in sections:
             if s.get("type") in wanted:
-                fetch("%s/library/sections/%s/refresh" % (PLEX_URL, s["key"]), headers=head)
+                fetch("%s/library/sections/%s/refresh" % (url, s["key"]), headers=head)
                 count += 1
                 folder = os.path.join(DATA, LIBRARIES["movies" if s["type"] == "movie" else "tv"])
                 if os.path.isdir(folder) and os.listdir(folder):  # never empty the trash when the library folder looks unmounted
                     clear.append(s["key"])
         if trash and clear:
-            threading.Thread(target=plex_trash, args=(clear, head), daemon=True).start()
+            threading.Thread(target=plex_trash, args=(url, clear, head), daemon=True).start()
         log.info("plex rescan asked for %d libraries", count)
         return {"done": count, "errors": []}
     except Exception as e:
@@ -501,7 +889,7 @@ def plex_scan(library=None, trash=False):
 
 def tell_plex(library):
     """After a change: rescan in the background if the user wants that."""
-    if PLEX_URL and PLEX_TOKEN and settings()["plexAuto"]:
+    if secret("plexUrl") and secret("plexToken") and settings()["plexAuto"]:
         threading.Thread(target=plex_scan, args=(library, settings()["plexTrash"]), daemon=True).start()
 
 
@@ -735,6 +1123,56 @@ def split_plan(library="movies"):
     return plan
 
 
+def split_undo_info():
+    """The last move, for the Undo button: None when there is none or the journal is damaged."""
+    journal = read_json("splits.json", None)
+    if journal and isinstance(journal, dict) and "when" in journal and isinstance(journal.get("moves"), list):
+        return {"when": journal["when"], "count": len(journal["moves"])}
+    return None
+
+
+def split_left(library="movies"):
+    """The additive 'left' field of GET /api/split: whatever is wrong with the journal or the folders, it must never break the plan."""
+    try:
+        return split_left_scan(library)
+    except Exception as e:
+        log.warning("organise: could not look for films left behind: %s", e)
+        return []
+
+
+def split_left_scan(library):
+    """Films the last Organise move left alone in a folder with another name (the folder held a collection): the plan no longer lists them, so the page names them."""
+    journal = read_json("splits.json", None)
+    if not isinstance(journal, dict):
+        return []
+    root, ignored, out = os.path.realpath(os.path.join(DATA, LIBRARIES[library])), read_json("ignored.json", {}), []
+    for rel in sorted({os.path.dirname(m["from"]) for m in journal.get("moves", []) if isinstance(m, dict) and "from" in m}):
+        try:
+            folder = inside(DATA, rel)
+        except ValueError:
+            continue
+        if not os.path.isdir(folder) or os.path.realpath(folder) == root or not os.path.realpath(folder).startswith(root + os.sep):
+            continue
+        films = {}
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for name in names:
+            path, (stem, ext) = os.path.join(folder, name), os.path.splitext(name)
+            try:
+                big = os.path.getsize(path) >= 50 * MB
+            except OSError:
+                continue
+            if ext.lower() in VIDEO and big and not SAMPLE.search(stem) and not os.path.islink(path) and os.path.relpath(path, DATA).replace(os.sep, "/") not in ignored:
+                films.setdefault(film_key(name) or part_key(name) or ("", stem.lower()), []).append(stem)
+        if len(films) == 1:
+            name = folder_name(sorted(next(iter(films.values())))[0])
+            if name and name != os.path.basename(folder):
+                out.append({"folder": os.path.basename(folder), "film": name})
+    return out
+
+
 def split_apply(library, ids):
     """Move the chosen films into their own folders. Never overwrites. Writes a journal so the last batch can be undone."""
     with LOCK:
@@ -800,9 +1238,10 @@ def fetch(url, limit=5 * MB, headers={}, method=None):
 def look_up(library, title, year):
     """Return (official title, year, poster URL) or None."""
     q = urllib.parse.quote(title)
-    if SEERR_URL and SEERR_KEY:
+    url, key = address_and_key("seerrUrl", "seerrKey")
+    if url and key:
         wanted = "tv" if library == "tv" else "movie"
-        results = json.loads(fetch(SEERR_URL + "/api/v1/search?query=" + q, headers={"X-Api-Key": SEERR_KEY}))["results"]
+        results = json.loads(fetch(url + "/api/v1/search?query=" + q, headers={"X-Api-Key": key}))["results"]
         hits = [r for r in results if r.get("mediaType") == wanted and r.get("posterPath")]
         if year and library == "movies":
             hits.sort(key=lambda r: not (r.get("releaseDate") or "").startswith(year))
@@ -826,7 +1265,7 @@ def look_up(library, title, year):
 
 def art(library, title, year, folder):
     """Poster for one card: the folder's own poster.jpg, else the cached or looked-up one."""
-    key = hashlib.sha256(("%s|%s|%s|%d" % (library, title.lower(), year, bool(TMDB_KEY or SEERR_KEY))).encode()).hexdigest()[:24]
+    key = hashlib.sha256(("%s|%s|%s|%d" % (library, title.lower(), year, bool(TMDB_KEY or secret("seerrKey")))).encode()).hexdigest()[:24]
     posters = os.path.join(CONFIG, "posters")
     meta, image = os.path.join(posters, key + ".json"), os.path.join(posters, key + ".jpg")
     try:
@@ -882,12 +1321,34 @@ def restore(paths):
     return {"done": done, "errors": errors[:20]}
 
 
-def delete_junk(older_than_days=0):
+def stamp_number(value):
+    """A junked.json stamp as a number (a numeric string counts); None when it is not one."""
+    if isinstance(value, bool):
+        return None
+    try:
+        t = float(value)
+    except (TypeError, ValueError):
+        return None
+    return t if t - t == 0 else None  # not NaN, not infinite
+
+
+def junk_older_than(days, now=None):
+    """The junk items that have been there longer than N days, counted from 'now'. A file with no usable stamp is not older than anything."""
+    stamps = read_json("junked.json", {})
+    if not isinstance(stamps, dict):
+        stamps = {}
+    now = time.time() if now is None else now
+    limit, out = now - days * 86400, []
+    for i in junk_list():
+        t = stamp_number(stamps.get(i["path"]))
+        if t is not None and t < limit:
+            out.append(i)
+    return out
+
+
+def delete_junk(older_than_days=0, now=None):
     """Erase from junk only: all of it, or what has been there longer than N days."""
-    items = junk_list()
-    if older_than_days:
-        stamps, limit = read_json("junked.json", {}), time.time() - older_than_days * 86400
-        items = [i for i in items if stamps.get(i["path"], time.time()) < limit]
+    items = junk_older_than(older_than_days, now) if older_than_days else junk_list()
     done = 0
     for item in items:
         try:
@@ -901,23 +1362,257 @@ def delete_junk(older_than_days=0):
     return {"done": done, "errors": []}
 
 
+# --- optional built-in password login (only when no gate is set) ---------------
+# Precedence: TRUSTED_GATE, then CONFIG/password.json (written by --set-password, read once at start), else refuse all.
+CLOCK = time.monotonic
+PASSWORD = None                       # the loaded record, or None
+PASSWORD_LEN = (12, 1024)
+LOGIN_BODY = 1024                     # bytes
+SCRYPT = {"n": 2 ** 17, "r": 8, "p": 1}
+SCRYPT_MEM = 256 * MB
+IDLE, LIFETIME, MAX_SESSIONS = 30 * 60, 12 * 3600, 20
+MAX_TRACKED = 1000                    # addresses with failed sign-ins that are remembered
+QUIET = 3600                          # an address with no failure for this long starts again from zero
+AUTH_LOCK = threading.Lock()          # guards the four tables below
+VERIFY_LOCK = threading.Lock()        # one password check at a time (each takes 128 MB)
+SESSIONS = {}                         # sha256(token) -> [created, last used], oldest first
+FAILS = {}                            # address -> [failures, locked until, last failure], least recently failed first
+GLOBAL_FAILS = []                     # when the last failures happened, from any address
+GLOBAL_UNTIL = [0]
+
+
+def scrypt_hash(password, salt, n, r, p):
+    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=32, maxmem=SCRYPT_MEM)
+
+
+def read_password():
+    """The stored record if every field is sane and this Python can check it, else None."""
+    if not hasattr(hashlib, "scrypt"):
+        return None
+    try:
+        rec = read_json("password.json", None)
+        n, r, p = rec["n"], rec["r"], rec["p"]
+        if rec["v"] != 1 or rec["alg"] != "scrypt" or any(type(x) is not int for x in (n, r, p)):
+            return None
+        if not (2 ** 14 <= n <= 2 ** 20 and n & (n - 1) == 0 and 1 <= r <= 32 and 1 <= p <= 4 and 128 * r * (n + p + 2) <= SCRYPT_MEM):
+            return None
+        salt, digest = bytes.fromhex(rec["salt"]), bytes.fromhex(rec["hash"])
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return None
+    return {"n": n, "r": r, "p": p, "salt": salt, "hash": digest} if len(salt) == 16 and len(digest) == 32 else None
+
+
+def auth_mode():
+    return "gate" if TRUSTED_GATE else "password" if PASSWORD else "none"
+
+
+def load_auth():
+    """Once, at start: pick the sign-in method and say which one in the log."""
+    global PASSWORD
+    PASSWORD = None
+    present = os.path.exists(os.path.join(CONFIG, "password.json"))
+    if TRUSTED_GATE:
+        if present:
+            log.warning("TRUSTED_GATE is set, so password.json is ignored: the gate does the sign-in")
+    else:
+        PASSWORD = read_password()
+        if present and not PASSWORD:
+            log.warning("password.json cannot be used (damaged, unknown format, or no scrypt in this Python): run --set-password again")
+    mode = auth_mode()
+    log.info("auth: %s", "none (every request refused)" if mode == "none" else mode)
+    return mode
+
+
+def set_password(ask=None):
+    """python app.py --set-password: ask twice, store only a salted scrypt hash. Returns the exit code."""
+    ask = ask or getpass.getpass
+    if not hasattr(hashlib, "scrypt"):
+        print("This Python has no scrypt: password sign-in cannot be used.")
+        return 1
+    try:
+        first, second = ask("New password: "), ask("Again: ")
+        request = json.dumps({"password": first}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")  # what the sign-in page sends
+    except (EOFError, KeyboardInterrupt, UnicodeError):
+        print("Nothing was changed.")
+        return 1
+    low, high = PASSWORD_LEN
+    if first != second:
+        print("The two passwords differ. Nothing was changed.")
+        return 1
+    if not low <= len(first) <= high or len(request) > LOGIN_BODY:
+        print("Use %d to %d characters, and no more than about 1000 bytes (accented letters count double). Nothing was changed." % (low, high))
+        return 1
+    salt = os.urandom(16)
+    record = {"v": 1, "alg": "scrypt", **SCRYPT, "salt": salt.hex(), "hash": scrypt_hash(first, salt, **SCRYPT).hex()}
+    os.makedirs(CONFIG, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix="password.", suffix=".tmp", dir=CONFIG)  # created with mode 0600
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(record, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, os.path.join(CONFIG, "password.json"))
+    finally:
+        if os.path.exists(temp):
+            os.remove(temp)
+    print("Password saved. Restart the cleaner to use it." + (" (TRUSTED_GATE is set, so it is ignored until you remove it.)" if TRUSTED_GATE else ""))
+    return 0
+
+
+def verify_password(password):
+    rec = PASSWORD
+    try:
+        return hmac.compare_digest(scrypt_hash(password, rec["salt"], rec["n"], rec["r"], rec["p"]), rec["hash"])
+    except (ValueError, TypeError, MemoryError, OSError):  # never logged: the error text can quote the password
+        return False
+
+
+def token_key(token):
+    return hashlib.sha256(token.encode("utf-8", "replace")).hexdigest()
+
+
+def new_session():
+    token, now = secrets.token_urlsafe(32), CLOCK()
+    with AUTH_LOCK:
+        for key, (born, used) in list(SESSIONS.items()):
+            if now - used > IDLE or now - born > LIFETIME:
+                del SESSIONS[key]
+        while len(SESSIONS) >= MAX_SESSIONS:
+            del SESSIONS[next(iter(SESSIONS))]
+        SESSIONS[token_key(token)] = [now, now]
+    return token
+
+
+def session_ok(tokens):
+    now = CLOCK()
+    with AUTH_LOCK:
+        for token in tokens:
+            key = token_key(token)
+            born, used = SESSIONS.get(key, (None, None))
+            if born is None:
+                continue
+            if now - used > IDLE or now - born > LIFETIME:
+                del SESSIONS[key]
+                continue
+            SESSIONS[key][1] = now
+            return True
+    return False
+
+
+def drop_sessions(tokens):
+    with AUTH_LOCK:
+        for token in tokens:
+            SESSIONS.pop(token_key(token), None)
+
+
+def locked_for(ip):
+    """Seconds this address still has to wait (0 = it may try)."""
+    with AUTH_LOCK:
+        return max(0, GLOBAL_UNTIL[0] - CLOCK(), FAILS.get(ip, (0, 0))[1] - CLOCK())
+
+
+def note_failure(ip):
+    """5 failures from one address: wait 1, 2, 4, 8, then 15 minutes. 20 from anywhere in 10 minutes: nobody signs in for 10."""
+    now = CLOCK()
+    with AUTH_LOCK:
+        rec = FAILS.pop(ip, None)
+        if not rec or now - rec[2] > QUIET:
+            rec = [0, 0, now]
+        rec[0], rec[2] = rec[0] + 1, now
+        if rec[0] >= 5:
+            rec[1] = now + 60 * min(15, 2 ** min(rec[0] - 5, 4))
+            log.warning("login locked for %s after %d failures", ip, rec[0])
+        FAILS[ip] = rec
+        while len(FAILS) > MAX_TRACKED:
+            del FAILS[next(iter(FAILS))]
+        GLOBAL_FAILS[:] = [t for t in GLOBAL_FAILS if now - t < 600] + [now]
+        if len(GLOBAL_FAILS) >= 20:
+            GLOBAL_UNTIL[0] = now + 600
+            del GLOBAL_FAILS[:]
+            log.warning("login locked for everyone for 10 minutes: too many failures")
+
+
+def host_allowed(header):
+    """Against DNS rebinding: only an IP address, localhost or a name listed in ALLOWED_HOSTS."""
+    m = re.fullmatch(r"\[([^\]]*)\](?::\d{1,5})?|([^:\[\]]+)(?::\d{1,5})?", header or "")
+    if not m:
+        return False
+    try:
+        if m.group(1) is not None:
+            ipaddress.IPv6Address(m.group(1))
+        else:
+            name = m.group(2).lower()
+            if name != "localhost" and name not in ALLOWED_HOSTS:
+                ipaddress.IPv4Address(name)
+    except ValueError:
+        return False
+    return True
+
+
+def cookie_name():
+    return "__Host-mc_session" if COOKIE_SECURE else "mc_session"
+
+
+def session_cookie(value, extra=""):
+    return "%s=%s; HttpOnly; SameSite=Strict; Path=/%s%s" % (cookie_name(), value, "; Secure" if COOKIE_SECURE else "", extra)
+
+
+# what a stranger may fetch in password mode
+PUBLIC = {"/login": ("login.html", "text/html"), "/login.js": ("login.js", "text/javascript"),
+          "/login.css": ("login.css", "text/css"), "/logo.svg": ("logo.svg", "image/svg+xml"),
+          "/favicon.svg": ("favicon.svg", "image/svg+xml")}
+LOGIN_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'"
+
+# the main page: never inside a frame (no script-src here, a gate may add its own scripts)
+PAGE_HEADERS = [("X-Frame-Options", "DENY"), ("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")]
+
+
+def printable(text):
+    """For the log: control characters are written out, so a request cannot forge lines or drive a terminal."""
+    return text.encode("unicode_escape").decode("ascii")
+
+
+def without_knas(page):
+    """The page for password mode: there is no kNAS in front, so its files are left out and ui/local.css gives the colours."""
+    page = re.sub(rb'<script src="/_knas/[a-z]+\.js"></script>\r?\n?', b"", page)
+    page = re.sub(rb'<link rel="stylesheet" href="/_knas/[a-z]+\.css">', b"", page)
+    page = page.replace("Media Cleaner · kNAS".encode(), b"Media Cleaner")
+    return page.replace(b'<link rel="stylesheet" href="ui/base.css">', b'<link rel="stylesheet" href="ui/local.css"><link rel="stylesheet" href="ui/base.css">')
+
+
 CLIENT_ERRORS = [0, 0]
 
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # keep the connection open: every reply states its length
+    timeout = 30  # seconds a socket read or write may stall; the work between them (scan, clean) is not limited
+
+    def parse_request(self):
+        """Before any handler: how long the body is must be beyond doubt, or a proxy in front and this server could disagree
+        about where the next request starts (request smuggling). Anything doubtful gets 400 and the connection closes."""
+        if not super().parse_request():
+            return False
+        lengths = self.headers.get_all("Content-Length", [])
+        if (self.headers.defects or self.headers.get("Transfer-Encoding") is not None or len(lengths) > 1
+                or any(not re.fullmatch(r"[0-9]{1,12}", v.strip(" \t")) for v in lengths)
+                or (self.command in ("GET", "HEAD") and any(int(v) for v in lengths))):
+            self.close_connection = True
+            self.reply(400, "bad request", "text/plain")
+            return False
+        return True
 
     def log_request(self, code="-", size="-"):  # successful requests are not logged; problems are
-        if not str(code).startswith("2"):
-            log.warning("http %s %s from %s", code, self.requestline[:120], self.client_address[0])
+        if not str(code).startswith("2") and str(code) != "303":  # 303 = off to the sign-in page
+            log.warning("http %s %s from %s", code, printable(self.requestline[:120]), self.client_address[0])
 
     def log_error(self, fmt, *args):
-        log.warning("http problem: %s from %s", (fmt % args)[:160], self.client_address[0])
+        if not fmt.startswith("Request timed out"):  # an idle connection a browser kept open: normal
+            log.warning("http problem: %s from %s", printable((fmt % args)[:160]), self.client_address[0])
 
     def log_message(self, fmt, *args):
         pass
 
-    def reply(self, code, body, kind="application/json"):
+    def reply(self, code, body, kind="application/json", headers=()):
         data = body if isinstance(body, bytes) else body.encode("utf-8", "replace")
         squeeze = len(data) > 2000 and not kind.startswith("image/j") and "gzip" in self.headers.get("Accept-Encoding", "")
         if squeeze:
@@ -929,10 +1624,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")  # the page and the data are always fetched fresh (a phone kept showing an old copy)
         self.send_header("X-Content-Type-Options", "nosniff")
-        if code == 401:
+        for name, value in headers:
+            self.send_header(name, value)
+        if code in (401, 413) or self.close_connection:
             self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
 
     def allowed(self):
         """Only the kNAS gate may call (it has checked the sign-in); anything else gets 401."""
@@ -941,22 +1639,48 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(401, json.dumps({"error": "sign in through kNAS"}))
         return False
 
+    def tokens(self):
+        pairs = (part.strip().partition("=") for header in self.headers.get_all("Cookie", []) for part in header.split(";"))
+        return [value for name, _, value in pairs if name == cookie_name()]
+
+    def ask_sign_in(self):
+        self.reply(401, json.dumps({"error": "sign in", "login": True}))
+
+    def refuse_host(self):
+        self.reply(403, "refused: unknown host name (see ALLOWED_HOSTS)", "text/plain", [("Connection", "close")])
+
     def do_GET(self):
-        if not self.allowed():
+        mode = auth_mode()
+        if mode == "password":
+            if not host_allowed(self.headers.get("Host")):
+                return self.refuse_host()
+        elif not self.allowed():
             return
         url = urllib.parse.urlsplit(self.path)
+        if mode == "password":
+            if url.path in PUBLIC:
+                name, kind = PUBLIC[url.path]
+                with open(os.path.join(os.path.dirname(UI), name), "rb") as f:
+                    return self.reply(200, f.read(), kind, [("Content-Security-Policy", LOGIN_CSP)] if url.path == "/login" else ())
+            if not session_ok(self.tokens()):
+                return self.reply(303, "", "text/plain", [("Location", "login")]) if url.path == "/" else self.ask_sign_in()
         if url.path == "/":
             with open(UI, "rb") as f:
-                return self.reply(200, f.read(), "text/html")
+                page = f.read()
+            return self.reply(200, without_knas(page) if mode == "password" else page, "text/html", PAGE_HEADERS)
         if url.path == "/api/split":
-            return self.reply(200, json.dumps({"items": split_plan("movies"), "undo": read_json("splits.json", None) and {"when": read_json("splits.json", {})["when"], "count": len(read_json("splits.json", {})["moves"])}}))
+            return self.reply(200, json.dumps({"items": split_plan("movies"), "undo": split_undo_info(), "left": split_left("movies")}))
         if url.path == "/api/log":
             n = int(dict(urllib.parse.parse_qsl(url.query)).get("lines", "200") or 200)
             return self.reply(200, read_log(max(10, min(n, 5000))), "text/plain")
+        if url.path == "/api/seerr-requests":
+            return self.reply(200, json.dumps(seerr_requests_view()))
+        if url.path == "/api/clean-preview":  # read-only, so it is allowed in preview mode too
+            return self.reply(200, json.dumps(clean_preview()))
         if url.path == "/api/jobs":
             return self.reply(200, json.dumps(list(JOBS.values())[-5:]))
         if url.path == "/api/all":
-            return self.reply(200, json.dumps(everything()))
+            return self.reply(200, json.dumps({**everything(), "auth": mode}))
         if url.path == "/api/art":
             get = dict(urllib.parse.parse_qsl(url.query))
             if get.get("lib") in LIBRARIES and get.get("title"):
@@ -964,11 +1688,13 @@ class Handler(BaseHTTPRequestHandler):
                 if "/" in folder or "\\" in folder or folder in (".", ".."):
                     folder = ""
                 return self.reply(200, json.dumps(art(get["lib"], get["title"], get.get("year", ""), folder)))
-        if url.path in ("/ui.css", "/ui.js"):
+        m = re.fullmatch(r"/ui/([a-z]+)\.(js|css)", url.path)  # the page files in app/ui/: lower-case names only, so no path ever leaves the folder
+        page_file = m and os.path.join(os.path.dirname(UI), "ui", m.group(1) + "." + m.group(2))
+        if page_file and os.path.isfile(page_file):
+            with open(page_file, "rb") as f:
+                return self.reply(200, f.read(), "text/css" if m.group(2) == "css" else "text/javascript")
+        if url.path in ("/logo.svg", "/favicon.svg"):
             with open(os.path.join(os.path.dirname(UI), url.path[1:]), "rb") as f:
-                return self.reply(200, f.read(), "text/css" if url.path.endswith(".css") else "text/javascript")
-        if url.path == "/logo.svg":
-            with open(os.path.join(os.path.dirname(UI), "logo.svg"), "rb") as f:
                 return self.reply(200, f.read(), "image/svg+xml")
         m = re.match(r"^/poster/([0-9a-f]{24})\.jpg$", url.path)
         if m:
@@ -979,10 +1705,97 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         self.reply(404, "not found", "text/plain")
 
+    def drain(self, length):
+        """Throw away a refused body in small pieces (unread data resets the connection): never held in memory, at most 1 MB."""
+        left = min(max(length, 0), MB)
+        while left:
+            chunk = self.rfile.read(min(left, 65536))
+            if not chunk:
+                break
+            left -= len(chunk)
+        if left or length > MB:  # what stays unread must never be taken for the next request
+            self.close_connection = True
+
+    def read_body(self, length):
+        data = self.rfile.read(length)
+        if len(data) < length:
+            self.close_connection = True
+        return data
+
+    def password_post(self):
+        """The checks for a POST in password mode. Returns the body of a signed-in request, or None when already answered.
+        Nothing is read into memory before the sender is known."""
+        length = int(self.headers.get("Content-Length", 0))  # parse_request has checked it
+        signing = self.path in ("/api/login", "/api/logout")
+        host, origin = self.headers.get("Host"), self.headers.get("Origin")
+        if not host_allowed(host):
+            self.drain(length)
+            self.refuse_host()
+        elif not signing and not session_ok(self.tokens()):
+            self.drain(length)
+            self.ask_sign_in()
+        elif self.headers.get("X-Cleaner") != "1" or (origin is not None and origin.lower() not in ("http://" + host.lower(), "https://" + host.lower())):
+            self.drain(length)
+            self.reply(403, "refused", "text/plain", [("Connection", "close")])
+        elif signing and length > LOGIN_BODY:
+            self.drain(length)
+            self.reply(413, json.dumps({"error": "too large"}))
+        elif self.path == "/api/login":
+            self.login(length)
+        elif self.path == "/api/logout":
+            self.drain(length)
+            drop_sessions(self.tokens())
+            log.info("logout from %s", self.client_address[0])
+            self.reply(200, "{}", headers=[("Set-Cookie", session_cookie("", "; Max-Age=0"))])
+        else:
+            return self.read_body(length)
+
+    def login(self, length):
+        ip = self.client_address[0]
+        raw = self.read_body(length)
+        try:
+            password = json.loads(raw)["password"]
+            if not isinstance(password, str):
+                raise ValueError
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return self.reply(400, json.dumps({"error": "bad request"}))
+        wait, right = locked_for(ip), False
+        if not wait:
+            with VERIFY_LOCK:  # the answer is sent outside it: a client that reads slowly holds nobody up
+                wait = locked_for(ip)  # the requests queued before this one may have locked it
+                if not wait:
+                    right = verify_password(password)
+                    if right:
+                        with AUTH_LOCK:
+                            FAILS.pop(ip, None)
+                    else:
+                        log.warning("login failed from %s", ip)
+                        note_failure(ip)
+        if right:
+            drop_sessions(self.tokens())
+            token = new_session()
+            log.info("login ok from %s", ip)
+            return self.reply(200, "{}", headers=[("Set-Cookie", session_cookie(token))])
+        if not wait:
+            return self.reply(401, json.dumps({"error": "wrong password"}))
+        log.warning("login locked: refused %s", ip)
+        self.reply(429, json.dumps({"error": "too many tries"}), headers=[("Retry-After", str(int(wait) + (wait > int(wait))))])
+
     def do_POST(self):
-        raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))  # read first, or a refusal resets the connection
-        if not self.allowed():
-            return
+        if auth_mode() == "password":
+            raw = self.password_post()
+            if raw is None:
+                return
+            user = "password"  # Remote-User is never believed without the gate
+        else:
+            length = int(self.headers.get("Content-Length", 0))  # read first, or a refusal resets the connection
+            if self.client_address[0] in TRUSTED_GATE and self.headers.get("Remote-User"):
+                raw = self.read_body(length)
+            else:
+                self.drain(length)  # a stranger's body is never held in memory
+            if not self.allowed():
+                return
+            user = self.headers.get("Remote-User", "?")
         if self.headers.get("X-Cleaner") != "1":  # another website cannot send this header
             return self.reply(403, "refused", "text/plain")
         if self.path == "/api/clienterror":  # the page reports what went wrong on the user's screen (20 a minute at most)
@@ -996,13 +1809,13 @@ class Handler(BaseHTTPRequestHandler):
                     log.error("page error (unreadable)")
             return self.reply(200, "{}")
         if self.path not in ("/api/clienterror",):
-            log.info("%s asked %s", self.headers.get("Remote-User", "?"), self.path)
-        if READ_ONLY and self.path not in ("/api/ignore", "/api/unignore"):  # ignoring is a setting, not a file change
+            log.info("%s asked %s", user, printable(self.path))
+        if READ_ONLY and self.path not in ("/api/ignore", "/api/unignore", "/api/secrets", "/api/seerr-test"):  # ignoring is a setting, not a file change
             return self.reply(200, json.dumps({"done": 0, "errors": ["preview mode: nothing was changed"]}))
         try:
             self.act(json.loads(raw or b"{}"))
         except Exception as e:  # always answer, so the page can show what went wrong
-            log.exception("error handling %s", self.path)
+            log.exception("error handling %s", printable(self.path))
             self.reply(200, json.dumps({"done": 0, "errors": [str(e)]}))
 
     def act(self, body):
@@ -1014,13 +1827,29 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps(ignore(body.get("lib", ""), body.get("paths", []), self.path == "/api/unignore")))
         if self.path == "/api/split":
             return self.reply(200, json.dumps(split_apply("movies", body.get("ids", []))))
+        if self.path == "/api/secrets":
+            return self.reply(200, json.dumps(save_secrets(body)))
+        if self.path == "/api/seerr-test":
+            return self.reply(200, json.dumps(test_seerr(body)))
+        if self.path == "/api/plex-test":
+            return self.reply(200, json.dumps(test_plex(body)))
+        if self.path == "/api/seerr-retry":
+            only = body.get("id")
+            if "id" in body:
+                if isinstance(only, str) and only.isdigit():
+                    only = int(only)
+                if not isinstance(only, int) or isinstance(only, bool):
+                    return self.reply(200, json.dumps({"done": 0, "stillFailed": 0, "errors": ["That request is not in the failed list"]}))
+            entry = retry_failed("run now", only)
+            return self.reply(200, json.dumps({"done": entry["retried"], "stillFailed": entry["stillFailed"], "errors": [entry["note"]] if entry["note"] else []}))
         if self.path == "/api/plex-scan":
             return self.reply(200, json.dumps(plex_scan(None, settings()["plexTrash"])))
         if self.path == "/api/split-undo":
             return self.reply(200, json.dumps(split_undo()))
         if self.path == "/api/run":
-            entry = run_auto("run now")
-            return self.reply(200, json.dumps({"done": entry["moved"], "errors": [entry["note"]] if entry["note"] else []}))
+            expect = body.get("expectDeletes") if isinstance(body, dict) else None
+            entry = run_auto("run now", expect if isinstance(expect, int) and not isinstance(expect, bool) and expect >= 0 else None)
+            return self.reply(200, json.dumps({"done": entry["moved"], "deleted": entry["deleted"], "errors": [entry["note"]] if entry["note"] else [], **({"stale": True} if entry.get("stale") else {})}))
         if self.path == "/api/quarantine" and body.get("lib") in LIBRARIES:
             with LOCK:
                 result = quarantine(body["lib"], body.get("paths", []))
@@ -1039,10 +1868,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--set-password"]:
+        sys.exit(set_password())
     os.umask(0o002)
     setup_logging()
     threading.Thread(target=scheduler, daemon=True).start()
-    if not TRUSTED_GATE:
-        log.warning("TRUSTED_GATE is not set: every web request is refused (the gate's address must be set)")
-    log.info("start: gate %s, port %s, data %s, read-only %s, plex %s, schedule %s", ",".join(TRUSTED_GATE) or "-", PORT, DATA, READ_ONLY, bool(PLEX_URL and PLEX_TOKEN), settings()["schedule"]["on"])
+    threading.Thread(target=seerr_scheduler, daemon=True).start()
+    load_auth()
+    log.info("start: gate %s, port %s, data %s, read-only %s, plex %s, schedule %s", ",".join(TRUSTED_GATE) or "-", PORT, DATA, READ_ONLY, bool(secret("plexUrl") and secret("plexToken")), settings()["schedule"]["on"])
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

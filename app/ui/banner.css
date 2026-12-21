@@ -1,0 +1,13 @@
+/* banner.css: the result banner with Undo (wireframe 4-after-action). Colours only through the kNAS tokens. */
+#banner{position:sticky;top:calc(var(--kbar-h,52px) + 12px);z-index:3}
+.banner{display:flex;gap:14px;align-items:center;border:1px solid var(--line);background:var(--surface);border-radius:var(--r3);padding:12px 14px;margin:0 0 16px;box-shadow:var(--overlay-shadow)}
+.banner .bi{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;flex:none;background:rgb(var(--rgb-positive)/.12);color:var(--positive)}.banner .bi svg{width:20px;height:20px}
+.banner .bt{flex:1;min-width:0}.banner .bt b{display:block;font-size:14px}.banner .bt span{display:block;color:var(--muted);font-size:12px}.banner .bt .berr{color:var(--negative);font-weight:500;margin-top:2px}
+.banner .ibtn{width:44px;height:44px;display:grid;place-items:center;border-radius:var(--r2);color:var(--muted);flex:none}.banner .ibtn:hover{background:var(--sunken);color:var(--ink)}
+.banner .acts{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.banner.ok{border-color:rgb(var(--rgb-positive)/.55);background:linear-gradient(rgb(var(--rgb-positive)/.08),rgb(var(--rgb-positive)/.08)),var(--surface)}
+.banner.warn{border-color:rgb(var(--rgb-warning)/.55)}.banner.warn .bi{background:rgb(var(--rgb-warning)/.12);color:var(--warning)}
+.banner.info .bi{background:var(--accent-soft);color:var(--accent)}.banner.info .bi svg{animation:bspin 1s linear infinite}
+@keyframes bspin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.banner.info .bi svg{animation:none}}
+@media(max-width:760px){#banner{position:static}.banner{flex-wrap:wrap}.banner .acts{width:100%}.banner .acts .btn{flex:1;min-height:44px}}

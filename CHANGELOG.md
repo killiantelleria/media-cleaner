@@ -1,0 +1,108 @@
+# Changelog
+
+All notable changes to this project are listed here, in the style of [Keep a Changelog](https://keepachangelog.com).
+
+## [1.3.0] - 2026-12-21
+
+### Added
+- Optional built-in password login, for installs without a sign-in gate. Set it with `python app.py --set-password` (12 to 1024 characters; only a salted scrypt hash is stored, in the settings folder) and restart. It is used only when `TRUSTED_GATE` is empty.
+- A new logo, in the left menu, on the sign-in page and as the tab icon.
+- A sign-in page and a Sign out button in Settings. Sessions end after 30 idle minutes or 12 hours, and a restart ends them all.
+- Repeated wrong passwords are slowed down and then locked for a while.
+- Two optional settings: `ALLOWED_HOSTS` (names the page may be opened as) and `COOKIE_SECURE=1` (HTTPS only).
+- `docker-compose.password.yml`, to run with the password login and a published port.
+
+### Security
+- Changing the Seerr or Plex address now forgets the saved key or token unless you type it again, so it is never sent to the new address. `SEERR_API_KEY` and `PLEX_TOKEN` are sent only to the address in `SEERR_URL` and `PLEX_URL`; if you set only the key in the environment, set the address there too or type the key in Settings.
+- A request whose length is doubtful (a body on GET, chunked, two or odd `Content-Length`) is refused and the connection closed, so nothing can be slipped in behind it through a proxy.
+- The main page can no longer be shown inside a frame.
+- Stalled connections are dropped after 30 seconds, and control characters are written out in the log.
+- "Test Seerr" and "Test Plex" send a saved key only to the saved address. To test a new address, type the key as well.
+
+### Changed
+- The start log now says which sign-in is in use: `auth: gate`, `auth: password` or `auth: none (every request refused)`. With a gate, nothing else changes.
+
+### Fixed
+- Narrowing the window to phone width while the Collapse menu button has focus now always moves focus to the menu button.
+
+## [1.2.1] - 2026-12-21
+
+### Changed
+- The Collapse menu button moved to the top of the left menu as a small icon, so it no longer looks like a page.
+
+## [1.2.0] - 2026-12-20
+
+### Added
+- A poster-card library for TV shows, Movies and Junk, with a one-tick "Select all safe" and a "Select by what is wrong" Filters popover (kinds with live counts; risky kinds are never selected for you).
+- Sorting: Safe junk first, Largest first, Name A-Z.
+- Shift-click ranges and keyboard selection (arrows, Space, Shift+Arrow, Ctrl+A, Esc).
+- A detail drawer with one-line reasons for each file, a "Keep this copy" choice for duplicate pairs (it starts at "Keep both (decide later)"), TV seasons, and previous/next arrows.
+- A persistent Undo banner after Move to Junk and Keep.
+- Junk as a poster grid with days-left badges that count down live, and an urgent band for titles that will be deleted soon.
+- The left menu can collapse to a slim rail, and on phones it becomes a slide-out menu with a menu button.
+- A search bar at the top.
+- Organise restyled, with collections, per-film ticks and a clear Last move / Undo card.
+- "Clean now" (Settings > Cleaning) now shows what will happen before it runs: how many files move to Junk, and how many files already in Junk are past the "delete after N days" limit and will be deleted for good (you must type DELETE if any). If more files became due while the dialog was open, the run stops and asks you to open it again. The result message says how many moved and how many were deleted.
+- Hidden picks: if you tick files and then search or filter so some ticked files are out of sight, the bar and the Move, Keep and Restore dialogs say how many are hidden.
+- Back, Forward and reload now keep you on the page you were on (each page has its own address, like #movies). Changing page closes any open confirmation dialog.
+
+### Changed
+- Organise now starts with nothing ticked. Before, it ticked every movable film for you.
+- Organise failures and partly finished moves now say so clearly, and the page is locked while a move runs.
+- The Junk "Delete for good" button is now "Delete all junk (N files)...", and its dialog says it deletes everything in Junk, not only the ticked titles.
+- Days-left in Junk never promises more time than the auto-purge allows (the server now also sends the exact moved-to-Junk time).
+- Long-lasting notices can be dismissed.
+- Requests and Settings are restyled into cards (same settings, same buttons).
+- Settings password boxes ask the browser not to autofill, and are cleared as soon as a save succeeds.
+- The front-end code is split into app/ui/ files (no change in behaviour).
+- The test server queue was enlarged, so many test runs at once no longer fail at random.
+- Not included: TV shows in Organise (planned).
+- Confirmation dialogs trap keyboard focus, give it back when closed, and start on Cancel.
+- The Shift+Arrow range now behaves like shift-click.
+- The drawer header shows both years when one card holds two films with the same title.
+- Organise says plainly when a film is still left in a shared folder or cannot be moved.
+- Posters that fail to load fall back to the plain tile.
+- Selected cards no longer cut the size text.
+- The footer credit line is easier to read.
+- Wording fixes: "Move to Junk" and "Keep"; "1 file" instead of "1 files"; a clear sentence for the suggested copy to keep.
+
+### Known limits
+- Editing ticks in the drawer in the middle of a Shift+Arrow run can bring back a tick you removed.
+- Typing your own address hash can confuse the Back button.
+- The Requests badge colour was not re-measured on the real server theme.
+- Checked on a test library and test server, not on real posters or a touch phone.
+
+### Upgrading
+Nothing to do. The connections file and your settings carry over. The Junk list has one new optional field (the exact time).
+
+## [1.1.1] - 2026-12-20
+
+### Changed
+- The Update Plex header button now shows only on TV shows, Movies, Junk and Organise (not on Requests or Settings).
+
+## [1.1.0] - 2026-12-19
+
+### Added
+- Connections to Seerr and Plex are now entered in Settings. They are stored in a private file; the keys are never shown or logged. Each connection has Test and Forget buttons and "Where do I find these?" steps.
+- A daily job sends failed Seerr requests again (default 08:00), plus a Retry now button.
+- A Requests page showing failed requests, with Retry one, Retry all, history, the next run time and a count badge.
+- Update Plex is now a button in the header.
+- Settings is split into tabs (Cleaning, Duplicates, Connections, Seerr retry, Logs, About), with one always-visible Save bar and a prompt when you leave without saving.
+- An About tab showing the version, the build and the deploy time.
+- Plain-English Seerr error messages.
+- A better phone menu and 44 px tick targets.
+
+### Changed
+- Nothing was removed.
+
+### Upgrading
+The connections file lives in the config folder and survives rebuilds, so you only enter your connections once.
+
+## [1.0.0] - 2026-12-18
+
+State of commit 1573946 on main.
+
+### Added
+- Sign-in through the kNAS login gate.
+- The page is split into `ui.html`, `ui.css` and `ui.js`.
+- The earlier junk, duplicate and organise features, as described in the README.

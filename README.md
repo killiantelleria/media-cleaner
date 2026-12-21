@@ -1,44 +1,61 @@
 <p align="center"><img src="docs/logo.svg" width="96" alt="Media Cleaner logo"></p>
 
+Media Cleaner is a self-hosted web app that finds leftover files in the TV and movie folders used by Plex, Jellyfin, Sonarr and Radarr, moves the ones you pick to a Junk folder, and can optionally connect to Plex and Seerr.
+
 # Media Cleaner
 
-A small web app that finds the junk in your TV and movie folders, lets you choose what goes, and can clean the low-risk part on a schedule.
+**See the junk inside your movie and TV folders, choose what goes, and get it back if you are wrong.**
 
-![The TV shows screen, with example data](docs/screenshot.png)
+![The TV shows screen, with invented titles](docs/screenshot.png)
 
-![The files of one show](docs/panel.png)
+![The files of one show, each with a reason](docs/panel.png)
 
-![Settings: what is low risk, and the schedule](docs/settings.png)
+![Settings: what is low risk](docs/settings.png)
 
-## Why it exists
+## Does it work with Plex, Jellyfin, Sonarr, Radarr and Seerr?
+
+It reads your folders directly, so none of these apps is required.
+
+| App | What Media Cleaner does with it | Needed? |
+|---|---|---|
+| Plex | Asks Plex to rescan after changes and, by default, empties Plex's trash afterwards | Optional (address and token) |
+| Seerr | Posters, and once a day or on demand sends failed requests again | Optional (address and API key) |
+| Jellyfin | Folders only: there is no Jellyfin connection, so Jellyfin picks up changes on its own library scan | No connection |
+| Sonarr, Radarr | Folders only: no API connection. The duplicate ranking borrows their quality terms, and Organise gives loose films their own folder | No connection |
+
+**Check this before you clean, especially with Jellyfin.** `.nfo` files count as junk by default. If Jellyfin, Sonarr or Radarr writes metadata you want to keep in `.nfo` files, remove `.nfo` from the junk types in Settings first. Images also count as junk unless their name is a common poster or fanart name or matches the video's name, so some artwork (for example `landscape` or `clearlogo`, or Jellyfin trickplay images saved next to the media) is listed too. Add such names to "Never touch names containing".
+
+## How do I find and delete junk files in my media library?
+
+- Poster grid of shows and films; open one to see each file with the reason it is listed.
+- Nothing is ticked for you. "Select all safe" picks the low-risk files; Filters selects by kind.
+- **Cleaning deletes nothing.** Files move to a Junk folder, with an Undo, and can be restored.
+- Finds duplicate episodes and films, and lets you choose which copy stays.
+- Organise: gives each loose film its own folder. It can also join a film split into parts (ffmpeg is in the image).
+- Settings: which file types count as junk, which cases are low risk, names never to touch.
+- Optional schedule that cleans low-risk files, daily or weekly.
+
+## Why does this exist?
 
 I moved a media library from an old NAS to a new home server. Years of downloads had left it full of things no player needs: `.txt` and `.nfo` files, torrent leftovers, adverts, screenshots, sample clips, empty folders and a few episodes stored twice. They take little space but make the library messy.
 
-The tools I looked at did something else: they find duplicates, or delete by what you have watched, or need a Plex token. I wanted to *see* what is junk, pick it, and never lose a file by mistake.
+The tools I looked at did something else: they find duplicates, or delete by what you have watched, or need a media server connection. I wanted to *see* what is junk, pick it, and never lose a file by mistake.
 
-## What it does
+## What counts as junk?
 
-- Poster grid of shows and films; click one to see its files grouped by type.
-- Clean everything ticked, or only the files of one title.
-- **Nothing is deleted when you clean.** Files move to a Junk folder and can be restored.
-- Settings page: which file types count as junk, which cases are low risk, names never to touch.
-- Optional schedule that cleans low-risk files, daily or weekly.
-
-## Low risk and high risk
-
-| Case | Default | On a schedule |
+| Case | Picked by "Select all safe" | On a schedule |
 |---|---|---|
-| Junk file types (txt, nfo, url, torrent, db, ico, exe, lnk ...) | ticked | yes |
-| Images that are not posters, fanart or episode thumbnails | ticked | yes |
-| Samples (`sample` in the name, under 300 MB) | ticked | yes |
-| Empty folders | ticked | yes |
-| Extras (videos under 50 MB) | **not ticked** | only if you turn it on |
-| Other unknown files (mp3, docx ...) | **not ticked** | only if you turn it on |
-| Duplicates | **not ticked** | **never** |
+| Junk file types (txt, nfo, url, torrent, db, ico, exe, lnk ...) | yes | yes |
+| Images that are not posters, fanart or episode thumbnails | yes | yes |
+| Samples (`sample` in the name, under 300 MB) | yes | yes |
+| Empty folders | yes | yes |
+| Extras (videos under 50 MB) | **no** | only if you turn it on |
+| Other unknown files (mp3, docx ...) | **no** | only if you turn it on |
+| Duplicates | **no** | **never** |
 
 Subtitles and videos of 50 MB or more are never junk.
 
-## Safety
+## Can I get a file back?
 
 - A scan changes nothing.
 - Cleaning renames files into `_junk` on the same disk. Only **Delete for good** erases, after you type `DELETE`, or the optional "delete from Junk after N days" (off by default).
@@ -48,7 +65,7 @@ Subtitles and videos of 50 MB or more are never junk.
 
 It is young software. Keep a backup or snapshots of anything you cannot replace.
 
-## Which duplicate to keep
+## Which duplicate copy should I keep?
 
 When the same film or episode exists twice, the page marks one copy as "suggested to keep". The rules are in **Settings**, and the defaults come from how Sonarr and Radarr describe quality (resolution, source, codec):
 
@@ -58,49 +75,118 @@ When the same film or episode exists twice, the page marks one copy as "suggeste
 4. **PROPER / REPACK / RERIP** over the original release.
 5. **File size:** the smaller one (default) or the larger one.
 
-Names can lie, and some say nothing: look before you press Clean. The page only ticks boxes.
+Names can lie, and some say nothing: look before you press Clean. Nothing moves until you say so.
 
-## Install
+## How do I install it with Docker Compose?
+
+The cleaner can delete files, so it answers nobody until there is a sign-in. Pick one:
+
+- **[Built-in password](#built-in-password)**: the shortest way, for a home network.
+- **[Sign-in gate](#sign-in-gate)**: a reverse proxy in front checks who you are.
+
+### Built-in password
 
 ```bash
 git clone https://github.com/killiantelleria/media-cleaner
 cd media-cleaner
-cp .env.example .env        # set DATA_DIR and TRUSTED_GATE
-mkdir -p config && sudo chown 99:100 config
-docker compose up -d --build
+cp .env.example .env                              # set DATA_DIR (and PUID, PGID, TZ)
+mkdir -p config && sudo chown 99:100 config       # use your PUID:PGID
+docker compose -f docker-compose.yml -f docker-compose.password.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.password.yml exec media-cleaner python /app/app.py --set-password
+docker compose -f docker-compose.yml -f docker-compose.password.yml restart media-cleaner
 ```
 
-### Sign-in
+Then open `http://SERVER_IP:8787`. Without Docker: run `python app/app.py --set-password` once, then `python app/app.py`, with `DATA_DIR` and `CONFIG_DIR` set both times.
 
-The cleaner has no password of its own. It runs behind a sign-in gate (a reverse proxy with forward auth, for example
-Caddy `forward_auth` with Authelia or a small login service) that checks the user and passes the name in the
-`Remote-User` header. The cleaner believes that header only from the gate's address (`TRUSTED_GATE`, comma separated)
-and refuses every other request with 401. Publish no port for the cleaner itself: only the gate may reach it, or anyone
-on the network could send a fake `Remote-User`. Changes need the header `X-Cleaner: 1`; the gate should also check the
-request's origin and a CSRF token. Do not expose it to the internet.
+- **Password:** 12 characters or more. Only a salted scrypt hash is stored, in `password.json` in the settings folder. To change it, set it again and restart. To turn the login off, delete the file and restart: every request is then refused.
+- **Names:** the page opens by IP address or `localhost`. To use a name (`nas.local`, a domain), list it in `ALLOWED_HOSTS` in `.env` and run the `up -d` command again.
+- **HTTPS:** over plain http the password travels unencrypted. To reach it from anywhere else, put an HTTPS reverse proxy in front, add its public name to `ALLOWED_HOSTS` and set `COOKIE_SECURE=1` (sign-in then works over HTTPS only). The proxy must pass the original `Host` header on (nginx: `proxy_set_header Host $http_host;`), and only it should be able to reach the published port.
+- **Sessions** end after 30 idle minutes or 12 hours, and on every restart.
+- **Wrong passwords:** after 5 an address waits 1, 2, 4, 8, then 15 minutes; its count starts again after a quiet hour. 20 wrong tries from anywhere within 10 minutes lock sign-in for everyone for 10 minutes. Behind a proxy (and with some Docker network setups) all users share one address, so one person's wrong tries lock the others out too. `X-Forwarded-For` is not trusted.
+
+### Sign-in gate
+
+With a gate the built-in password is ignored. The page then also loads four small files (`/_knas/...`) that the gate has to serve; without them it stays blank. The example in [docs/example-gate](docs/example-gate) does both with Caddy: a password over HTTPS, and only the gate publishes a port.
+
+```bash
+git clone https://github.com/killiantelleria/media-cleaner
+cd media-cleaner
+cp .env.example .env
+docker run --rm -it caddy:2-alpine caddy hash-password   # type a long password, copy the result
+```
+
+Edit `.env`: set `DATA_DIR`, keep `TRUSTED_GATE=172.30.77.10`, and fill in these three lines. Keep the single quotes around the hash, because it contains `$` signs.
+
+```ini
+GATE_HOST=192.168.1.10          # the name or address you will type in the browser
+GATE_USER=me
+GATE_HASH='paste the hash here'
+```
+
+Then start it, and open `https://GATE_HOST:8787`:
+
+```bash
+mkdir -p config && sudo chown 99:100 config     # use your PUID:PGID
+docker compose -f docker-compose.yml -f docs/example-gate/compose.gate.yml up -d --build
+```
+
+The browser warns about the certificate the first time, because Caddy signs it itself. Your media files must be writable by `PUID:PGID`. For a first look, set `READ_ONLY=1`.
+
+### Using your own gate
+
+Any reverse proxy with authentication works if it follows these rules:
+
+- It checks the user, then **sets** the `Remote-User` header itself (overwriting whatever the browser sent).
+- Its address is listed in `TRUSTED_GATE` (comma separated). The cleaner answers 401 to every other caller.
+- Publish no port for the cleaner itself. Only the gate may reach it, or someone on the network could send a fake `Remote-User`.
+- Changes need the header `X-Cleaner: 1`, which the page sends. It should also check the request's origin and a CSRF token.
+- It serves `/_knas/knas.js`, `theme.js`, `tokens.css` and `kbar.css`; copy them from [docs/example-gate/knas](docs/example-gate/knas).
+- **Do not expose it to the internet.** Never set up a gate that adds `Remote-User` without checking a password.
+
+The example gate has no login rate limit and no sign-out button. It is meant for a home network.
 
 ### Unraid
 
 Use `DATA_DIR=/mnt/user/data`, `CONFIG_DIR=/mnt/user/appdata/media-cleaner`, `PUID=99`, `PGID=100`. The defaults then expect `data/media/tv` and `data/media/movies`.
 
-## Posters
+## How is it different from Maintainerr, Decluttarr, Cleanuparr and cleanarr?
+
+They solve other problems, and can run alongside it. Taken from each project's README in December 2026:
+
+| Project | What it cleans |
+|---|---|
+| [Maintainerr](https://github.com/Maintainerr/Maintainerr) | Whole titles, by rules such as unwatched or unrequested; works with Plex, Jellyfin or Emby |
+| [Decluttarr](https://github.com/ManiMatter/decluttarr) | Download queues of the *arr apps: stalled, failed, slow and orphaned downloads |
+| [Cleanuparr](https://github.com/Cleanuparr/Cleanuparr) | Download queues and clients: blocked or stalled downloads, seeding cleanup, orphaned files |
+| Media Cleaner | Leftover files inside the movie and TV folders, picked by you |
+
+[selexin/cleanarr](https://github.com/selexin/cleanarr) is not compared: its page was not available when this was written.
+
+## Where do the posters come from?
 
 | Source | Covers | Needs |
 |---|---|---|
 | `poster.jpg` or `folder.jpg` in the title's folder | both | nothing |
 | [TVmaze](https://www.tvmaze.com) | TV shows | nothing |
-| Your own [Seerr](https://github.com/seerr-team/seerr) | both | `SEERR_URL`, `SEERR_API_KEY` |
+| Your own [Seerr](https://github.com/seerr-team/seerr) | both | Settings > Connections, or `SEERR_URL` and `SEERR_API_KEY` |
 | [TMDB](https://www.themoviedb.org) | both | your own free `TMDB_API_KEY` |
 
 Only the title and year are sent. Images are cached. TVmaze data is licensed CC BY-SA. This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 ## Development
 
-One Python file and one HTML page, standard library only.
+The server is one Python file using only the standard library; the page is plain HTML, CSS and JavaScript with no build step.
 
 ```bash
 python tests/test_app.py
+python tests/test_ui.py   # page tests; needs Playwright with Chromium, skips itself without it
 ```
+
+## Versions
+
+The version number is in `app/VERSION`. The deploy step writes `app/BUILD` (not committed), so Settings > About shows what is running. Releases are tagged `vX.Y.Z`. See [CHANGELOG.md](CHANGELOG.md).
+
+The page code lives in `app/ui/`; scripts and styles load in the order given in `app/ui.html`.
 
 ## Licence
 
