@@ -55,7 +55,7 @@ class Fake(BaseHTTPRequestHandler):
         except ConnectionError: pass   # the test closed the page while a slow answer was pending
     def do_GET(self):
         p = self.path.split("?")[0]; S["gets"].append(p)
-        files = {"/": ("ui.html", "text/html"), "/logo.svg": ("logo.svg", "image/svg+xml")}
+        files = {"/": ("ui.html", "text/html"), "/logo.svg": ("logo.svg", "image/svg+xml"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
         m = re.fullmatch(r"/ui/([a-z]+)\.(js|css)", p)   # the same allow-list as app.py: /ui/<name>.js|css, lower-case names only
         if m and os.path.isfile(os.path.join(APP, "ui", m.group(1) + "." + m.group(2))): files[p] = ("ui/" + m.group(1) + "." + m.group(2), "text/css" if m.group(2) == "css" else "text/javascript")
         if p in files:

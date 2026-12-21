@@ -8,7 +8,10 @@ function menuW(){document.documentElement.style.setProperty('--menu-w',MQ.matche
 function setMenu(open,back){menuOpen=open&&MQ.matches; $('app').classList.toggle('menu-open',menuOpen); $('nav').inert=MQ.matches&&!menuOpen; $('main').inert=menuOpen; menuOpen?$('main').setAttribute('aria-hidden','true'):$('main').removeAttribute('aria-hidden'); document.body.style.overflow=menuOpen?'hidden':''; $('menubtn').setAttribute('aria-expanded',menuOpen);
  if(menuOpen){const n=$('nav'); (n.querySelector('.nav.on')||$('menuclose')).focus()} else if(back&&MQ.matches)$('menubtn').focus()}   // no highlighted page: Close menu (the first button is the collapse control, hidden on a phone)
 $('menubtn').onclick=()=>setMenu(!menuOpen); $('navscrim').onclick=()=>setMenu(false,true);
-MQ.addEventListener('change',()=>{const f=document.activeElement; if(MQ.matches&&f&&f.dataset&&f.dataset.k==='collapse'&&$('nav').contains(f))$('menubtn').focus(); menuW(); setMenu(false)}); menuW();   // narrowing to a phone hides the collapse button: keep focus on the menu button
+// The browser may blur a button the narrow layout hides BEFORE this change event, leaving focus on body. So remember the last focused menu
+// button, and forget it only when it loses focus while still on screen (the user moved away).
+let menuFocus=null; $('nav').addEventListener('focusin',e=>{menuFocus=e.target}); $('nav').addEventListener('focusout',e=>{if(e.target.getClientRects().length)menuFocus=null});
+MQ.addEventListener('change',()=>{const a=document.activeElement, f=a===document.body?menuFocus:a; if(MQ.matches&&f&&f.dataset&&f.dataset.k==='collapse')$('menubtn').focus(); menuW(); setMenu(false)}); menuW();   // narrowing to a phone hides the collapse button: keep focus on the menu button
 document.addEventListener('keydown',e=>{if(!menuOpen)return; if(e.key==='Escape'){e.stopImmediatePropagation(); e.preventDefault(); setMenu(false,true)}
  else if(e.key==='Tab'){const f=[...$('nav').querySelectorAll('button')].filter(b=>b.getClientRects().length), i=f.indexOf(document.activeElement); if(i<0||(e.shiftKey&&i===0)||(!e.shiftKey&&i===f.length-1)){e.preventDefault(); f[e.shiftKey?f.length-1:0].focus()}}},true);
 function renderNav(){
@@ -19,7 +22,7 @@ function renderNav(){
  const list=h('nav',{className:'mitems'}); list.setAttribute('aria-label','Pages');
  [['tv','TV shows'],['movies','Movies'],['junk','Junk']].forEach(([k,t])=>item(k,t,k,files.filter(f=>k==='junk'?f.junked:(!f.junked&&f.lib===k)).length));
  item('organise','Organise','folder'); if(seerrInfo.set)item('requests','Requests','req',seerrInfo.failed>0?seerrInfo.failed:null,true); item('settings','Settings','gear');
- const head=h('div',{className:'sidehead'},h('span',{textContent:'Media Cleaner'})), x=btn('close','Close menu','mbtn',()=>setMenu(false,true)); x.id='menuclose'; x.innerHTML=msvg('x');
+ const head=h('div',{className:'sidehead'},h('img',{src:'logo.svg',alt:'',width:28,height:28}),h('span',{textContent:'Media Cleaner'})), x=btn('close','Close menu','mbtn',()=>setMenu(false,true)); x.id='menuclose'; x.innerHTML=msvg('x');
  // MC-UX-3.1: the collapse control is a small icon in the header (not a row under the pages, where it read as one more page). Name and tooltip follow the state.
  const col=btn('collapse',rail?'Expand menu':'Collapse menu','cbtn',()=>{rail=!rail; try{rail?localStorage.setItem('mc-menu','rail'):localStorage.removeItem('mc-menu')}catch(e){} paint(); menuW()}), paint=()=>{const t=rail?'Expand menu':'Collapse menu'; col.setAttribute('aria-label',t); col.title=t};
  paint(); col.innerHTML=msvg('panel'); head.append(col,x);

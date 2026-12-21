@@ -6,12 +6,16 @@ All notable changes to this project are listed here, in the style of [Keep a Cha
 
 ### Added
 - Optional built-in password login, for installs without a sign-in gate. Set it with `python app.py --set-password` (12 to 1024 characters; only a salted scrypt hash is stored, in the settings folder) and restart. It is used only when `TRUSTED_GATE` is empty.
+- A new logo, in the left menu, on the sign-in page and as the tab icon.
 - A sign-in page and a Sign out button in Settings. Sessions end after 30 idle minutes or 12 hours, and a restart ends them all.
 - Repeated wrong passwords are slowed down and then locked for a while.
 - Two optional settings: `ALLOWED_HOSTS` (names the page may be opened as) and `COOKIE_SECURE=1` (HTTPS only).
 
 ### Changed
 - The start log now says which sign-in is in use: `auth: gate`, `auth: password` or `auth: none (every request refused)`. With a gate, nothing else changes.
+
+### Fixed
+- Narrowing the window to phone width while the Collapse menu button has focus now always moves focus to the menu button.
 
 ## [1.2.1] - 2026-12-21
 

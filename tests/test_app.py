@@ -247,6 +247,9 @@ for n in ui_files:
     assert code == 200 and hd["Content-Type"] == ("text/css" if n.endswith(".css") else "text/javascript") and body == open(os.path.join(UIDIR, n), "rb").read(), (n, code, hd["Content-Type"])
     assert hd["Cache-Control"] == "no-store" and hd["X-Content-Type-Options"] == "nosniff", (n, dict(hd))
     assert geth("ui/" + n, user=None)[0] == 401, n
+for n in ("logo.svg", "favicon.svg"):   # MC-DOCS-1: in gate mode the icons sit behind the same sign-in as the page
+    code, hd, body = geth(n); assert code == 200 and hd["Content-Type"] == "image/svg+xml" and body == open(os.path.join(UIDIR, "..", n), "rb").read(), (n, code)
+    assert geth(n, user=None)[0] == 401, n
 code, hd, body = geth("ui/core.js", extra={"Accept-Encoding": "gzip"}); assert code == 200 and hd["Content-Encoding"] == "gzip", dict(hd)   # gzip as today
 for bad in ("ui/../app.py", "ui/x.py", "ui/Core.js", "ui/nope.js", "ui.js", "ui.css", "ui/%2e%2e/app.py", "ui/core.js/", "ui//core.js", "ui/core.JS", "ui/", "ui/ui.html"):
     assert get(bad)[0] == 404 and get(bad, user=None)[0] == 401, bad
@@ -617,7 +620,7 @@ for host in ("evil.example", "evil.example:8787", "127.0.0.1.evil.example", "[ev
     assert call("GET", "api/all", cookie=ck, host=host)[0] == 403 and call("GET", "login", host=host)[0] == 403 and login(host=host)[0] == 403, host
 app.ALLOWED_HOSTS = {"nas.local"}; assert call("GET", "api/all", cookie=ck, host="NAS.local:8787")[0] == 200; app.ALLOWED_HOSTS = set()
 # the public set, the redirect and the 401 shape
-for path, kind in (("login", "text/html"), ("login.js", "text/javascript"), ("login.css", "text/css"), ("logo.svg", "image/svg+xml")):
+for path, kind in (("login", "text/html"), ("login.js", "text/javascript"), ("login.css", "text/css"), ("logo.svg", "image/svg+xml"), ("favicon.svg", "image/svg+xml")):
     code, body, head = call("GET", path); assert code == 200 and head["Content-Type"].startswith(kind) and body, (path, code)
 csp = call("GET", "login")[2]["Content-Security-Policy"]
 assert sorted(x.strip() for x in csp.split(";")) == sorted(["default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self'", "connect-src 'self'", "form-action 'none'", "frame-ancestors 'none'"]), csp

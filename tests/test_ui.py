@@ -7,7 +7,7 @@ import glob, importlib, io, os, re, sys, threading, tokenize, traceback
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); UI = os.path.join(HERE, "..", "app", "ui")
 import uifake
 from uifake import Fake, PORT, ThreadingHTTPServer, sync_playwright
-PREFIXES = ("t_ac", "t_fix", "t_r3", "t_mcux3", "t_mcux121", "t_auth")
+PREFIXES = ("t_ac", "t_fix", "t_r3", "t_mcux3", "t_mcux121", "t_auth", "t_logo")
 ASSERTS_1_1_1 = 102   # assert statements in the 1.1.1 tests/test_ui.py (git show a6d8dfe:tests/test_ui.py, counted as below)
 MOVED = ["test_ui_menu.py", "test_ui_library.py", "test_ui_requests.py", "test_ui_settings.py", "test_ui_organise.py"]   # where the 1.1.1 tests live now
 TESTS_1_1_1 = ["t_ac1", "t_ac2", "t_ac3", "t_ac4", "t_ac5", "t_ac6", "t_ac7", "t_ac8", "t_fix_time", "t_fix_messages", "t_fix_preview", "t_fix_requests",
