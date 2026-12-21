@@ -119,7 +119,7 @@ function cards(p){   // the tab functions append a flat list: each h3 starts a c
  [...p.childNodes].forEach(n=>{if(!c||n.tagName==='H3'){c=h('section',{className:'card'}); out.append(c)} c.append(n)}); return out}
 function renderSettings(){
  const info=STABS.find(t=>t[0]===sTab)||STABS[0]; sTab=info[0];
- $('title').textContent='Settings'+(readOnly?' (preview, nothing can change)':''); $('sub').textContent=info[2]; $('filters').replaceChildren(); actions();
+ $('title').textContent='Settings'+(readOnly?' (preview, nothing can change)':''); $('sub').textContent=info[2]; $('filters').replaceChildren(); actions(...(authMode==='password'?[h('button',{className:'btn',textContent:'Sign out',onclick:async()=>{await api('logout'); location.replace('login')}})]:[]));
  if(!draft)draft=JSON.parse(JSON.stringify(prefs));
  const tabs=h('div',{className:'tabs',role:'tablist',ariaLabel:'Settings'}); let on=null;
  STABS.forEach(([k,t])=>{const b=h('button',{className:'tab',role:'tab',textContent:t,onclick:()=>{sTab=k; renderSettings()}}); b.setAttribute('aria-selected',String(k===sTab)); if(k===sTab)on=b; tabs.append(b)});
