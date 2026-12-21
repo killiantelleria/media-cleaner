@@ -3,10 +3,13 @@
 function reportError(m){try{fetch('api/clienterror',{method:'POST',headers:{'X-Cleaner':'1','Content-Type':'application/json'},body:JSON.stringify({m:String(m).slice(0,300),tab:typeof tab==='string'?tab:'',ua:navigator.userAgent.slice(0,80),w:innerWidth})})}catch(e){}}
 addEventListener('error',e=>reportError((e.message||'error')+' @'+(e.filename||'').split('/').pop()+':'+e.lineno));
 addEventListener('unhandledrejection',e=>reportError('promise: '+(e.reason&&e.reason.message||e.reason)));
+// built-in password login: a lost session goes to the sign-in page (the gate's 401 carries no "login", so nothing changes there)
+const netFetch=window.fetch.bind(window);
+window.fetch=async(...a)=>{const r=await netFetch(...a); if(r.status===401){let d=null; try{d=await r.clone().json()}catch(e){} if(d&&d.login){location.replace('login'); return new Promise(()=>{})}} return r};
 const CATS={junk:['Junk files',1],image:['Loose images',1],sample:['Samples',1],folder:['Empty folders',1],dup:['Duplicates',0],parts:['Multi-part films',0],extra:['Extras',0],other:['Other files',0]};
 const ICON={tv:'<rect x="3" y="7" width="18" height="12" rx="2"/><path d="m8 3 4 4 4-4"/>',movies:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',junk:'<path d="M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3"/>',gear:'<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>',broom:'<path d="m19 4-7 7M9 10l5 5-3 6-8-8zM6 16l2-2"/>',x:'<path d="M6 6l12 12M18 6 6 18"/>',req:'<path d="M4 4v6h6M20 20v-6h-6"/><path d="M20 10A8 8 0 0 0 6 6L4 10M4 14a8 8 0 0 0 14 4l2-4"/>'};
 const svg=k=>'<svg viewBox="0 0 24 24">'+ICON[k]+'</svg>';
-const files=[]; let disk={used:0,total:1}, readOnly=false, prefs=null, runs=[], nextRun='', ignoredList=[], plexSet=false, conn={}, seerrInfo={}, versionInfo={}, reqLoaded=false, reqSeq=0;
+const files=[]; let disk={used:0,total:1}, readOnly=false, prefs=null, runs=[], nextRun='', ignoredList=[], plexSet=false, conn={}, seerrInfo={}, versionInfo={}, reqLoaded=false, reqSeq=0, authMode='';
 let tab='tv', cat=null, q='', openGroup=null;
 const $=id=>document.getElementById(id);
 const sz=b=>b>=1e9?(b/1e9).toFixed(1)+' GB':b>=1e6?Math.round(b/1e6)+' MB':b>0?'under 1 MB':'empty';
@@ -45,7 +48,7 @@ document.addEventListener('keydown',e=>{   // Tab stays inside the open dialog a
 let timer; function toast(text,undo,stay){const t=$('toast'); t.replaceChildren(h('span',{textContent:text})); if(undo)t.append(h('button',{textContent:'Undo',onclick:()=>{undo();t.classList.remove('show')}})); t.classList.add('show'); clearTimeout(timer); t.dataset.stay=stay?'1':''; if(stay)t.append(h('button',{ariaLabel:'Dismiss',title:'Dismiss',style:'flex:none;width:44px;height:44px;margin:-10px -8px -10px 0;display:grid;place-items:center;text-decoration:none',innerHTML:'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>',onclick:()=>t.classList.remove('show')})); else timer=setTimeout(()=>t.classList.remove('show'),6000)}   // a persistent toast has a Dismiss X and goes when you change page (go)
 async function load(silent){
  if(!silent)$('content').innerHTML='<div class="empty"><b>Scanning your library</b>This can take a minute.</div>';
- const d=await (await fetch('api/all')).json(); disk=d.disk; readOnly=d.readOnly; prefs=d.settings; runs=d.runs; nextRun=d.next; ignoredList=d.ignored||[]; plexSet=!!(d.plex&&d.plex.set); conn=d.conn||{}; seerrInfo=d.seerr||{}; versionInfo=d.version||{}; files.length=0;
+ const d=await (await fetch('api/all')).json(); disk=d.disk; readOnly=d.readOnly; prefs=d.settings; runs=d.runs; nextRun=d.next; ignoredList=d.ignored||[]; plexSet=!!(d.plex&&d.plex.set); conn=d.conn||{}; seerrInfo=d.seerr||{}; versionInfo=d.version||{}; authMode=d.auth||''; files.length=0;
  Object.keys(prefs.low).forEach(k=>CATS[k][1]=prefs.low[k]?1:0);
  ['tv','movies'].forEach(lib=>{const seen=new Set(); d[lib].forEach(f=>{if(seen.has(f.path))return; seen.add(f.path); files.push({...f,id:f.path,lib,junked:false})})});
  d.junk.forEach(f=>files.push({...f,id:'junk:'+f.path,junked:f.junked||true}));   // junked: the day the server stamped (a string, read by the drawer and the Junk page), true when it has none

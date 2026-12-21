@@ -231,7 +231,7 @@ def get(path, user="killian", data=None, extra={}):
 assert get("")[0] == 200 and get("", user=None)[0] == 401 and get("api/all", user=None)[0] == 401
 # MCUX3-8 AC-1 over HTTP: /api/all junk items have "junked", the top-level key set is the one of 1.1.1
 allj = json.loads(get("api/all")[1])
-assert set(allj) == {"tv", "movies", "junk", "disk", "readOnly", "settings", "runs", "plex", "conn", "seerr", "version", "ignored", "next"}, sorted(allj)
+assert set(allj) == {"tv", "movies", "junk", "disk", "readOnly", "settings", "runs", "plex", "conn", "seerr", "version", "ignored", "next", "auth"}, sorted(allj)
 assert allj["junk"] and all(re.fullmatch(r"\d{4}-\d\d-\d\d|", j["junked"]) and "junked" in j for j in allj["junk"]), allj["junk"][:2]
 # MC-UX-3 R0 (MCUX3-1 AC-1): the page files are served from /ui/<name>.js|css (lower-case names of files in app/ui/), nothing else
 UIDIR = os.path.join(os.path.dirname(os.path.abspath(app.__file__)), "ui")
@@ -253,7 +253,7 @@ for bad in ("ui/../app.py", "ui/x.py", "ui/Core.js", "ui/nope.js", "ui.js", "ui.
 app.TRUSTED_GATE = {"10.9.9.9"}                       # a forged Remote-User from any other address is refused
 assert get("")[0] == 401 and get("api/delete", data=b"{}", extra={"X-Cleaner": "1"})[0] == 401 and app.junk_list()
 app.TRUSTED_GATE = {"127.0.0.1"}
-code, body = get("api/all"); assert code == 200 and set(json.loads(body)) == {"tv", "movies", "junk", "disk", "readOnly", "settings", "runs", "next", "ignored", "plex", "conn", "seerr", "version"}
+code, body = get("api/all"); assert code == 200 and set(json.loads(body)) == {"tv", "movies", "junk", "disk", "readOnly", "settings", "runs", "next", "ignored", "plex", "conn", "seerr", "version", "auth"}
 assert get(a["poster"])[0] == 200 and get("poster/../app.py")[0] == 404
 assert get("api/delete", data=b"{}")[0] == 403
 app.READ_ONLY = True
@@ -500,4 +500,186 @@ assert real_version and json.loads(get("api/all")[1])["version"]["number"] == re
 assert re.fullmatch(r"\d+\.\d+\.\d+", real_version) and real_version == open(os.path.join(os.path.dirname(os.path.abspath(app.__file__)), "VERSION")).read().strip(), real_version
 assert post("api/secrets", {"clear": ["seerrKey"]})["done"] == 1 and app.secret("seerrKey") == ""
 fs.shutdown()
+# --- MC-AUTH-1: optional built-in password login -----------------------------------------------------------------
+import hashlib, hmac, http.client, logging, stat, subprocess
+APP_PY = os.path.abspath(app.__file__); PW_FILE = os.path.join(app.CONFIG, "password.json"); PW = "correct-horse-battery-9"
+class Grab(logging.Handler):
+    lines = []
+    def emit(self, r): self.lines.append(r.getMessage())
+app.log.addHandler(Grab()); app.log.setLevel(logging.INFO)
+def put(rec):
+    with open(PW_FILE, "w", encoding="utf-8") as f: f.write(rec if isinstance(rec, str) else json.dumps(rec))
+def record(pw=PW, n=16384):   # a cheaper n than the CLI writes: verification uses the stored parameters
+    salt = os.urandom(16)
+    return {"v": 1, "alg": "scrypt", "n": n, "r": 8, "p": 1, "salt": salt.hex(), "hash": hashlib.scrypt(pw.encode(), salt=salt, n=n, r=8, p=1, dklen=32, maxmem=256 * 1024 * 1024).hex()}
+def call(method, path, body=None, cookie=None, headers={}, host=None, source="127.0.0.1"):
+    c = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=30, source_address=(source, 0))
+    c.putrequest(method, "/" + path, skip_host=True)
+    h = {"Host": "127.0.0.1:%d" % srv.server_port if host is None else host, **({"Cookie": cookie} if cookie else {}), **headers}
+    data = None if body is None else body if isinstance(body, bytes) else json.dumps(body).encode()
+    if method == "POST": h["Content-Length"] = str(len(data or b""))
+    for k, v in h.items(): c.putheader(k, v)
+    c.endheaders(data)
+    r = c.getresponse(); out = (r.status, r.read(), r.headers); c.close(); return out
+X = {"X-Cleaner": "1"}
+def api_post(path, body={}, cookie=None, headers=X, **kw): return call("POST", path, body, cookie, headers, **kw)
+def login(pw=PW, cookie=None, **kw):
+    code, body, head = api_post("api/login", {"password": pw}, cookie, **kw)
+    return code, body, head, (head["Set-Cookie"] or "").split(";")[0]
+def unlock(): app.FAILS.clear(); del app.GLOBAL_FAILS[:]; app.GLOBAL_UNTIL[0] = 0
+
+# gate mode: a password file is ignored, its cookie is refused, the start log warns
+put(record()); del Grab.lines[:]
+assert app.load_auth() == "gate" and any("ignored" in l for l in Grab.lines) and "auth: gate" in Grab.lines, Grab.lines
+app.SESSIONS.clear(); tok = app.new_session()
+assert call("GET", "api/all", cookie="mc_session=" + tok)[0] == 401 and json.loads(call("GET", "api/all", cookie="mc_session=" + tok)[1]) == {"error": "sign in through kNAS"}
+assert json.loads(get("api/all")[1])["auth"] == "gate" and get("login")[0] == 404 and api_post("api/login", {"password": PW})[0] == 401
+app.SESSIONS.clear(); GATE = app.TRUSTED_GATE; app.TRUSTED_GATE = set()
+
+def refused_everything():
+    for path in ("", "login", "api/all"):
+        code, body, head = call("GET", path); assert code == 401 and json.loads(body) == {"error": "sign in through kNAS"}, (path, code, body)
+    assert call("GET", "api/all", headers={"Remote-User": "killian"})[0] == 401
+    assert api_post("api/delete")[0] == 401 and login()[0] == 401
+os.remove(PW_FILE); del Grab.lines[:]
+assert app.load_auth() == "none" and "auth: none (every request refused)" in Grab.lines, Grab.lines
+refused_everything()
+good = record()
+for bad in ("{not json", "[]", {**good, "alg": "md5"}, {**good, "v": 2}, {**good, "n": 2 ** 30}, {**good, "n": 16385}, {**good, "r": 10 ** 6}, {**good, "p": True}, {**good, "salt": "zz"}, {**good, "hash": good["hash"][:8]}, {k: v for k, v in good.items() if k != "n"}):
+    put(bad); assert app.load_auth() == "none", bad
+refused_everything()
+put(good); real = hashlib.scrypt; del hashlib.scrypt
+try: assert app.load_auth() == "none"; refused_everything()
+finally: hashlib.scrypt = real
+
+# CLI: the writer
+os.remove(PW_FILE)
+def cli(first, second):
+    code = ("import getpass, runpy, sys; answers = iter(sys.argv[2:4]); getpass.getpass = lambda *a, **k: next(answers); "
+            "sys.argv = [sys.argv[1], '--set-password']; sys.dont_write_bytecode = True; runpy.run_path(sys.argv[0], run_name='__main__')")
+    return subprocess.run([sys.executable, "-c", code, APP_PY, first, second], capture_output=True, text=True, timeout=60)
+for first, second in (("short-pw-11", "short-pw-11"), (PW, PW + "x"), ("x" * 1025, "x" * 1025), ("é" * 600, "é" * 600)):   # the last one cannot fit the 1 KB sign-in request
+    r = cli(first, second); assert r.returncode != 0 and not os.path.exists(PW_FILE), (len(first), r.returncode, r.stdout, r.stderr)
+r = cli(PW, PW); assert r.returncode == 0 and PW not in r.stdout + r.stderr, (r.returncode, r.stdout, r.stderr)
+rec = json.load(open(PW_FILE))
+assert {k: rec[k] for k in ("v", "alg", "n", "r", "p")} == {"v": 1, "alg": "scrypt", "n": 131072, "r": 8, "p": 1} and len(bytes.fromhex(rec["salt"])) == 16 and len(bytes.fromhex(rec["hash"])) == 32, rec
+assert os.name == "nt" or stat.S_IMODE(os.stat(PW_FILE).st_mode) == 0o600
+assert sorted(n for n in os.listdir(app.CONFIG) if n.startswith("password")) == ["password.json"]
+# hash round trip, compared in constant time
+compared = []; real_cmp = hmac.compare_digest
+hmac.compare_digest = lambda a, b: compared.append(1) or real_cmp(a, b)
+try:
+    del Grab.lines[:]; assert app.load_auth() == "password" and "auth: password" in Grab.lines
+    assert app.verify_password(PW) is True and app.verify_password(PW + "x") is False and len(compared) == 2
+finally: hmac.compare_digest = real_cmp
+
+# cookie flags, access, forged Remote-User
+unlock(); app.SESSIONS.clear(); del Grab.lines[:]
+code, body, head, ck = login(); assert code == 200 and ck.startswith("mc_session=") and len(ck) > 50, (code, body)
+flags = [x.strip() for x in head["Set-Cookie"].split(";")[1:]]; assert sorted(flags) == ["HttpOnly", "Path=/", "SameSite=Strict"], flags
+code, body, head = call("GET", "api/all", cookie="other=1; " + ck); assert code == 200 and json.loads(body)["auth"] == "password"
+assert call("GET", "api/all")[0] == 401 and call("GET", "api/all", headers={"Remote-User": "killian"})[0] == 401 and call("GET", "api/all", cookie="mc_session=forged")[0] == 401
+assert api_post("api/settings", {}, headers={**X, "Remote-User": "killian"})[0] == 401
+app.COOKIE_SECURE = True
+code, body, head, sck = login(); flags = [x.strip() for x in head["Set-Cookie"].split(";")[1:]]
+assert code == 200 and sck.startswith("__Host-mc_session=") and sorted(flags) == ["HttpOnly", "Path=/", "SameSite=Strict", "Secure"], (sck, flags)
+assert call("GET", "api/all", cookie=sck)[0] == 200 and call("GET", "api/all", cookie="mc_session=" + sck.split("=", 1)[1])[0] == 401, "the plain name is not accepted when secure"
+app.COOKIE_SECURE = False
+# a new token at every login; the one sent along is dropped
+code, body, head, ck2 = login(cookie=ck); assert code == 200 and ck2 != ck and call("GET", "api/all", cookie=ck)[0] == 401 and call("GET", "api/all", cookie=ck2)[0] == 200
+# idle 30 min, absolute 12 h
+real_clock = app.CLOCK; T = [1000.0]; app.CLOCK = lambda: T[0]
+ck = login()[3]
+T[0] += 29 * 60; assert call("GET", "api/all", cookie=ck)[0] == 200
+T[0] += 29 * 60; assert call("GET", "api/all", cookie=ck)[0] == 200, "use keeps it alive"
+T[0] += 31 * 60; assert call("GET", "api/all", cookie=ck)[0] == 401
+ck = login()[3]; born = T[0]
+while T[0] - born < 12 * 3600 - 25 * 60: T[0] += 25 * 60; assert call("GET", "api/all", cookie=ck)[0] == 200
+T[0] = born + 12 * 3600 + 1; assert call("GET", "api/all", cookie=ck)[0] == 401
+app.CLOCK = real_clock
+# logout
+ck = login()[3]
+code, body, head = api_post("api/logout", cookie=ck)
+assert code == 200 and head["Set-Cookie"].startswith("mc_session=;") and "Max-Age=0" in head["Set-Cookie"] and call("GET", "api/all", cookie=ck)[0] == 401
+# CSRF header and Origin
+ck = login()[3]; own = "http://127.0.0.1:%d" % srv.server_port
+assert api_post("api/login", {"password": PW}, headers={})[0] == 403 and api_post("api/logout", cookie=ck, headers={})[0] == 403 and api_post("api/settings", {}, ck, headers={})[0] == 403
+for origin in ("http://evil.example", "null", own + ".evil.example"):
+    assert api_post("api/login", {"password": PW}, headers={**X, "Origin": origin})[0] == 403, origin
+    assert api_post("api/logout", cookie=ck, headers={**X, "Origin": origin})[0] == 403 and api_post("api/ignore", {}, ck, headers={**X, "Origin": origin})[0] == 403
+for origin in (own, own.replace("http:", "https:")):
+    assert api_post("api/clienterror", {}, ck, headers={**X, "Origin": origin})[0] == 200, origin
+assert call("GET", "api/all", cookie=ck)[0] == 200
+# Host: an IP literal, localhost or ALLOWED_HOSTS, else 403 before anything
+for host in ("127.0.0.1", "192.168.1.20:8787", "[::1]:8787", "[fe80::1]", "localhost:8787", "LOCALHOST"):
+    assert call("GET", "api/all", cookie=ck, host=host)[0] == 200, host
+for host in ("evil.example", "evil.example:8787", "127.0.0.1.evil.example", "[evil.example]", "[::1]evil", "", "nas.local"):
+    assert call("GET", "api/all", cookie=ck, host=host)[0] == 403 and call("GET", "login", host=host)[0] == 403 and login(host=host)[0] == 403, host
+app.ALLOWED_HOSTS = {"nas.local"}; assert call("GET", "api/all", cookie=ck, host="NAS.local:8787")[0] == 200; app.ALLOWED_HOSTS = set()
+# the public set, the redirect and the 401 shape
+for path, kind in (("login", "text/html"), ("login.js", "text/javascript"), ("login.css", "text/css"), ("logo.svg", "image/svg+xml")):
+    code, body, head = call("GET", path); assert code == 200 and head["Content-Type"].startswith(kind) and body, (path, code)
+csp = call("GET", "login")[2]["Content-Security-Policy"]
+assert sorted(x.strip() for x in csp.split(";")) == sorted(["default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self'", "connect-src 'self'", "form-action 'none'", "frame-ancestors 'none'"]), csp
+assert b"_knas" not in call("GET", "login")[1]
+code, body, head = call("GET", ""); assert code == 303 and head["Location"] == "login", (code, head["Location"])
+for path in ("ui/core.js", "ui/local.css", "api/all", "api/log", "api/jobs", "poster/" + "0" * 24 + ".jpg", "login/../api/all", "nothing"):
+    code, body, head = call("GET", path); assert code == 401 and json.loads(body) == {"error": "sign in", "login": True}, (path, code, body)
+code, body, head = api_post("api/delete"); assert code == 401 and json.loads(body) == {"error": "sign in", "login": True}
+page = call("GET", "", cookie=ck)[1]; assert b"_knas" not in page and b"ui/local.css" in page and b"ui/boot.js" in page
+assert call("GET", "ui/local.css", cookie=ck)[0] == 200
+# a big body: 413 at sign-in, and never buffered for a stranger
+assert api_post("api/login", {"password": "x" * 1100})[0] == 413 and api_post("api/settings", b"x" * 200000)[0] == 401
+assert login()[0] == 200
+# READ_ONLY still lets you in and out
+app.READ_ONLY = True
+ro = login()[3]; assert call("GET", "api/all", cookie=ro)[0] == 200 and api_post("api/logout", cookie=ro)[0] == 200 and call("GET", "api/all", cookie=ro)[0] == 401
+assert b"preview mode" in api_post("api/settings", {}, ck)[1]
+app.READ_ONLY = False
+# throttle per IP
+scrypted = []
+hashlib.scrypt = lambda *a, **k: scrypted.append(1) or real(*a, **k)
+unlock(); T = [5000.0]; app.CLOCK = lambda: T[0]; ck = login()[3]
+for i in range(5):
+    code, body, head, _ = login("wrong-password-%d" % i); assert code == 401 and json.loads(body) == {"error": "wrong password"}, (i, code, body)
+del scrypted[:]
+code, body, head, _ = login(); assert code == 429 and head["Retry-After"] == "60" and not scrypted, (code, head["Retry-After"], scrypted)
+assert login(source="127.0.0.2")[0] == 200, "another address is not locked"
+assert call("GET", "api/all", cookie=ck)[0] == 200
+for minutes in (2, 4, 8, 15, 15):
+    T[0] += 16 * 60; app.GLOBAL_FAILS.clear()
+    assert login("wrong-password-z")[0] == 401
+    code, body, head, _ = login(); assert code == 429 and int(head["Retry-After"]) == minutes * 60, (minutes, head["Retry-After"])
+T[0] += 16 * 60; ck = login()[3]; assert ck, "after the wait the right password works"
+for i in range(4): assert login("wrong-password-%d" % i)[0] == 401
+assert login()[0] == 200, "success reset the count"
+# throttle for everyone: 20 failures in 10 minutes
+unlock(); ck = login()[3]
+for i in range(20): app.note_failure("10.0.0.%d" % i)
+del scrypted[:]
+code, body, head, _ = login(source="127.0.0.2"); assert code == 429 and head["Retry-After"] == "600" and not scrypted, (code, head["Retry-After"])
+assert call("GET", "api/all", cookie=ck)[0] == 200, "signed-in sessions keep working"
+T[0] += 601; assert login()[0] == 200
+unlock()
+for i in range(19): app.note_failure("10.0.1.%d" % i)
+T[0] += 601; app.note_failure("10.0.2.1"); assert login()[0] == 200, "old failures do not count"
+unlock()
+for i in range(app.MAX_TRACKED + 50): app.note_failure("ip%d" % i)
+assert len(app.FAILS) == app.MAX_TRACKED
+unlock(); hashlib.scrypt = real; app.CLOCK = real_clock
+# at most 20 sessions: the oldest goes
+app.SESSIONS.clear()
+first = app.new_session(); others = [app.new_session() for _ in range(19)]
+assert call("GET", "api/all", cookie="mc_session=" + first)[0] == 200
+others.append(app.new_session()); assert len(app.SESSIONS) == 20 and call("GET", "api/all", cookie="mc_session=" + first)[0] == 401 and call("GET", "api/all", cookie="mc_session=" + others[0])[0] == 200
+# the log: who did what, never a secret
+del Grab.lines[:]; unlock()
+ck = login()[3]; login("wrong-password-secret"); api_post("api/ignore", {"lib": "tv", "paths": []}, ck, headers={**X, "Remote-User": "mallory"}); api_post("api/logout", cookie=ck)
+for i in range(6): login("wrong-password-secret")
+text = "\n".join(Grab.lines); stored = json.load(open(PW_FILE))
+for want in ("login ok from 127.0.0.1", "login failed from 127.0.0.1", "login locked", "logout from 127.0.0.1", "password asked /api/ignore"): assert want in text, (want, text)
+for secret_text in (PW, "wrong-password-secret", ck.split("=", 1)[1], stored["salt"], stored["hash"], "mallory"):
+    assert secret_text not in text and secret_text not in app.read_log(5000), secret_text
+unlock(); app.SESSIONS.clear(); os.remove(PW_FILE); app.PASSWORD = None; app.TRUSTED_GATE = GATE
+assert get("api/all")[0] == 200
 srv.shutdown(); print("ALL TESTS PASSED")

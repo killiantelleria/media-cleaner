@@ -17,6 +17,9 @@ services:
       PLEX_URL: ${PLEX_URL:-}
       PLEX_TOKEN: ${PLEX_TOKEN:-}
       READ_ONLY: ${READ_ONLY:-0}
+      # only for the built-in password login (no gate): names the page may be opened as, and 1 = HTTPS-only cookie
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-0}
       TZ: ${TZ:-Etc/UTC}
     volumes:
       - ${DATA_DIR:?set it in .env}:/data

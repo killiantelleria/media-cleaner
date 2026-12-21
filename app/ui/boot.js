@@ -10,6 +10,7 @@ function followHash(){const t=hashPage(); if(t===tab)return; const ni=history.st
  if(ni!==null&&hCur!==null&&ni!==hCur)history.go(hCur-ni); else history.replaceState(history.state,'','#'+tab)}   // go() refused (unsaved Settings): undo the Back / Forward step itself, so the entries stay; the hashchange it causes finds the page already right
 addEventListener('hashchange',()=>{if(!booted){early=true; return} followHash()});   // one that came before the first load is followed once the load is done
 // kNAS sign-in: the bar on top, the CSRF token on every change, and no lost ticks when the session ends
+if(!window.KNAS)window.KNAS={patchFetch(){},init:()=>Promise.resolve()};   // password login: there are no kNAS files
 KNAS.patchFetch(); KNAS.noticeTarget='main';
 KNAS.whenSignedOut=()=>{try{sessionStorage.setItem('mc-picked',JSON.stringify({tab,ids:[...picked]}))}catch(e){} $('bar').querySelectorAll('button').forEach(b=>b.disabled=true)};
 KNAS.init('cleaner').then(()=>load()).then(()=>{

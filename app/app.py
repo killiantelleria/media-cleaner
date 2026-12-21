@@ -6,6 +6,7 @@ instant, restorable). Only "Delete for good" erases, and only inside JUNK.
 Standard library only.
 """
 import datetime, gzip, logging, logging.handlers, traceback, hashlib, hmac, json, os, re, shutil, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
+import getpass, ipaddress, secrets, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor, wait
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -24,9 +25,12 @@ HOST = os.environ.get("HOST", "0.0.0.0")
 UI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html")
 # Sign-in is done by the kNAS gate (Caddy + knas-auth) in front of this app: the gate checks the browser session or the
 # script token and passes the user in Remote-User. Only requests from the gate's address are believed; this container
-# publishes no port, so nothing else can reach it. Empty TRUSTED_GATE = every request is refused.
+# publishes no port, so nothing else can reach it. With TRUSTED_GATE empty the optional password login below applies;
+# without that either, every request is refused.
 TRUSTED_GATE = {x.strip() for x in os.environ.get("TRUSTED_GATE", "").split(",") if x.strip()}
 PORT = int(os.environ.get("PORT", "8787"))
+COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "0") == "1"   # password login behind HTTPS
+ALLOWED_HOSTS = {x.strip().lower() for x in os.environ.get("ALLOWED_HOSTS", "").split(",") if x.strip()}   # password login: names the page may be opened as
 VERSION_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")   # committed: "1.1.0"
 BUILD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "BUILD")       # written by the deploy step, never committed: "<sha> <YYYY-MM-DD HH:MM>"
 
@@ -1315,6 +1319,212 @@ def delete_junk(older_than_days=0, now=None):
     return {"done": done, "errors": []}
 
 
+# --- optional built-in password login (only when no gate is set) ---------------
+# Precedence: TRUSTED_GATE, then CONFIG/password.json (written by --set-password, read once at start), else refuse all.
+CLOCK = time.monotonic
+PASSWORD = None                       # the loaded record, or None
+PASSWORD_LEN = (12, 1024)
+LOGIN_BODY = 1024                     # bytes
+SCRYPT = {"n": 2 ** 17, "r": 8, "p": 1}
+SCRYPT_MEM = 256 * MB
+IDLE, LIFETIME, MAX_SESSIONS = 30 * 60, 12 * 3600, 20
+MAX_TRACKED = 1000                    # addresses with failed sign-ins that are remembered
+AUTH_LOCK = threading.Lock()          # guards the four tables below
+VERIFY_LOCK = threading.Lock()        # one password check at a time (each takes 128 MB)
+SESSIONS = {}                         # sha256(token) -> [created, last used], oldest first
+FAILS = {}                            # address -> [failures, locked until], least recently failed first
+GLOBAL_FAILS = []                     # when the last failures happened, from any address
+GLOBAL_UNTIL = [0]
+
+
+def scrypt_hash(password, salt, n, r, p):
+    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=32, maxmem=SCRYPT_MEM)
+
+
+def read_password():
+    """The stored record if every field is sane and this Python can check it, else None."""
+    if not hasattr(hashlib, "scrypt"):
+        return None
+    try:
+        rec = read_json("password.json", None)
+        n, r, p = rec["n"], rec["r"], rec["p"]
+        if rec["v"] != 1 or rec["alg"] != "scrypt" or any(type(x) is not int for x in (n, r, p)):
+            return None
+        if not (2 ** 14 <= n <= 2 ** 20 and n & (n - 1) == 0 and 1 <= r <= 32 and 1 <= p <= 4 and 128 * r * (n + p + 2) <= SCRYPT_MEM):
+            return None
+        salt, digest = bytes.fromhex(rec["salt"]), bytes.fromhex(rec["hash"])
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return None
+    return {"n": n, "r": r, "p": p, "salt": salt, "hash": digest} if len(salt) == 16 and len(digest) == 32 else None
+
+
+def auth_mode():
+    return "gate" if TRUSTED_GATE else "password" if PASSWORD else "none"
+
+
+def load_auth():
+    """Once, at start: pick the sign-in method and say which one in the log."""
+    global PASSWORD
+    PASSWORD = None
+    present = os.path.exists(os.path.join(CONFIG, "password.json"))
+    if TRUSTED_GATE:
+        if present:
+            log.warning("TRUSTED_GATE is set, so password.json is ignored: the gate does the sign-in")
+    else:
+        PASSWORD = read_password()
+        if present and not PASSWORD:
+            log.warning("password.json cannot be used (damaged, unknown format, or no scrypt in this Python): run --set-password again")
+    mode = auth_mode()
+    log.info("auth: %s", "none (every request refused)" if mode == "none" else mode)
+    return mode
+
+
+def set_password(ask=None):
+    """python app.py --set-password: ask twice, store only a salted scrypt hash. Returns the exit code."""
+    ask = ask or getpass.getpass
+    if not hasattr(hashlib, "scrypt"):
+        print("This Python has no scrypt: password sign-in cannot be used.")
+        return 1
+    try:
+        first, second = ask("New password: "), ask("Again: ")
+        request = json.dumps({"password": first}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")  # what the sign-in page sends
+    except (EOFError, KeyboardInterrupt, UnicodeError):
+        print("Nothing was changed.")
+        return 1
+    low, high = PASSWORD_LEN
+    if first != second:
+        print("The two passwords differ. Nothing was changed.")
+        return 1
+    if not low <= len(first) <= high or len(request) > LOGIN_BODY:
+        print("Use %d to %d characters, and no more than about 1000 bytes (accented letters count double). Nothing was changed." % (low, high))
+        return 1
+    salt = os.urandom(16)
+    record = {"v": 1, "alg": "scrypt", **SCRYPT, "salt": salt.hex(), "hash": scrypt_hash(first, salt, **SCRYPT).hex()}
+    os.makedirs(CONFIG, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix="password.", suffix=".tmp", dir=CONFIG)  # created with mode 0600
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(record, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, os.path.join(CONFIG, "password.json"))
+    finally:
+        if os.path.exists(temp):
+            os.remove(temp)
+    print("Password saved. Restart the cleaner to use it." + (" (TRUSTED_GATE is set, so it is ignored until you remove it.)" if TRUSTED_GATE else ""))
+    return 0
+
+
+def verify_password(password):
+    rec = PASSWORD
+    try:
+        return hmac.compare_digest(scrypt_hash(password, rec["salt"], rec["n"], rec["r"], rec["p"]), rec["hash"])
+    except (ValueError, TypeError, MemoryError, OSError):  # never logged: the error text can quote the password
+        return False
+
+
+def token_key(token):
+    return hashlib.sha256(token.encode("utf-8", "replace")).hexdigest()
+
+
+def new_session():
+    token, now = secrets.token_urlsafe(32), CLOCK()
+    with AUTH_LOCK:
+        for key, (born, used) in list(SESSIONS.items()):
+            if now - used > IDLE or now - born > LIFETIME:
+                del SESSIONS[key]
+        while len(SESSIONS) >= MAX_SESSIONS:
+            del SESSIONS[next(iter(SESSIONS))]
+        SESSIONS[token_key(token)] = [now, now]
+    return token
+
+
+def session_ok(tokens):
+    now = CLOCK()
+    with AUTH_LOCK:
+        for token in tokens:
+            key = token_key(token)
+            born, used = SESSIONS.get(key, (None, None))
+            if born is None:
+                continue
+            if now - used > IDLE or now - born > LIFETIME:
+                del SESSIONS[key]
+                continue
+            SESSIONS[key][1] = now
+            return True
+    return False
+
+
+def drop_sessions(tokens):
+    with AUTH_LOCK:
+        for token in tokens:
+            SESSIONS.pop(token_key(token), None)
+
+
+def locked_for(ip):
+    """Seconds this address still has to wait (0 = it may try)."""
+    with AUTH_LOCK:
+        return max(0, GLOBAL_UNTIL[0] - CLOCK(), FAILS.get(ip, (0, 0))[1] - CLOCK())
+
+
+def note_failure(ip):
+    """5 failures from one address: wait 1, 2, 4, 8, then 15 minutes. 20 from anywhere in 10 minutes: nobody signs in for 10."""
+    now = CLOCK()
+    with AUTH_LOCK:
+        rec = FAILS.pop(ip, [0, 0])
+        rec[0] += 1
+        if rec[0] >= 5:
+            rec[1] = now + 60 * min(15, 2 ** min(rec[0] - 5, 4))
+            log.warning("login locked for %s after %d failures", ip, rec[0])
+        FAILS[ip] = rec
+        while len(FAILS) > MAX_TRACKED:
+            del FAILS[next(iter(FAILS))]
+        GLOBAL_FAILS[:] = [t for t in GLOBAL_FAILS if now - t < 600] + [now]
+        if len(GLOBAL_FAILS) >= 20:
+            GLOBAL_UNTIL[0] = now + 600
+            del GLOBAL_FAILS[:]
+            log.warning("login locked for everyone for 10 minutes: too many failures")
+
+
+def host_allowed(header):
+    """Against DNS rebinding: only an IP address, localhost or a name listed in ALLOWED_HOSTS."""
+    m = re.fullmatch(r"\[([^\]]*)\](?::\d{1,5})?|([^:\[\]]+)(?::\d{1,5})?", header or "")
+    if not m:
+        return False
+    try:
+        if m.group(1) is not None:
+            ipaddress.IPv6Address(m.group(1))
+        else:
+            name = m.group(2).lower()
+            if name != "localhost" and name not in ALLOWED_HOSTS:
+                ipaddress.IPv4Address(name)
+    except ValueError:
+        return False
+    return True
+
+
+def cookie_name():
+    return "__Host-mc_session" if COOKIE_SECURE else "mc_session"
+
+
+def session_cookie(value, extra=""):
+    return "%s=%s; HttpOnly; SameSite=Strict; Path=/%s%s" % (cookie_name(), value, "; Secure" if COOKIE_SECURE else "", extra)
+
+
+# what a stranger may fetch in password mode
+PUBLIC = {"/login": ("login.html", "text/html"), "/login.js": ("login.js", "text/javascript"),
+          "/login.css": ("login.css", "text/css"), "/logo.svg": ("logo.svg", "image/svg+xml")}
+LOGIN_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'"
+
+
+def without_knas(page):
+    """The page for password mode: there is no kNAS in front, so its files are left out and ui/local.css gives the colours."""
+    page = re.sub(rb'<script src="/_knas/[a-z]+\.js"></script>\r?\n?', b"", page)
+    page = re.sub(rb'<link rel="stylesheet" href="/_knas/[a-z]+\.css">', b"", page)
+    page = page.replace("Media Cleaner · kNAS".encode(), b"Media Cleaner")
+    return page.replace(b'<link rel="stylesheet" href="ui/base.css">', b'<link rel="stylesheet" href="ui/local.css"><link rel="stylesheet" href="ui/base.css">')
+
+
 CLIENT_ERRORS = [0, 0]
 
 
@@ -1322,7 +1532,7 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # keep the connection open: every reply states its length
 
     def log_request(self, code="-", size="-"):  # successful requests are not logged; problems are
-        if not str(code).startswith("2"):
+        if not str(code).startswith("2") and str(code) != "303":  # 303 = off to the sign-in page
             log.warning("http %s %s from %s", code, self.requestline[:120], self.client_address[0])
 
     def log_error(self, fmt, *args):
@@ -1331,7 +1541,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def reply(self, code, body, kind="application/json"):
+    def reply(self, code, body, kind="application/json", headers=()):
         data = body if isinstance(body, bytes) else body.encode("utf-8", "replace")
         squeeze = len(data) > 2000 and not kind.startswith("image/j") and "gzip" in self.headers.get("Accept-Encoding", "")
         if squeeze:
@@ -1343,7 +1553,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")  # the page and the data are always fetched fresh (a phone kept showing an old copy)
         self.send_header("X-Content-Type-Options", "nosniff")
-        if code == 401:
+        for name, value in headers:
+            self.send_header(name, value)
+        if code in (401, 413):
             self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(data)
@@ -1355,13 +1567,35 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(401, json.dumps({"error": "sign in through kNAS"}))
         return False
 
+    def tokens(self):
+        pairs = (part.strip().partition("=") for header in self.headers.get_all("Cookie", []) for part in header.split(";"))
+        return [value for name, _, value in pairs if name == cookie_name()]
+
+    def ask_sign_in(self):
+        self.reply(401, json.dumps({"error": "sign in", "login": True}))
+
+    def refuse_host(self):
+        self.reply(403, "refused: unknown host name (see ALLOWED_HOSTS)", "text/plain", [("Connection", "close")])
+
     def do_GET(self):
-        if not self.allowed():
+        mode = auth_mode()
+        if mode == "password":
+            if not host_allowed(self.headers.get("Host")):
+                return self.refuse_host()
+        elif not self.allowed():
             return
         url = urllib.parse.urlsplit(self.path)
+        if mode == "password":
+            if url.path in PUBLIC:
+                name, kind = PUBLIC[url.path]
+                with open(os.path.join(os.path.dirname(UI), name), "rb") as f:
+                    return self.reply(200, f.read(), kind, [("Content-Security-Policy", LOGIN_CSP)] if url.path == "/login" else ())
+            if not session_ok(self.tokens()):
+                return self.reply(303, "", "text/plain", [("Location", "login")]) if url.path == "/" else self.ask_sign_in()
         if url.path == "/":
             with open(UI, "rb") as f:
-                return self.reply(200, f.read(), "text/html")
+                page = f.read()
+            return self.reply(200, without_knas(page) if mode == "password" else page, "text/html")
         if url.path == "/api/split":
             return self.reply(200, json.dumps({"items": split_plan("movies"), "undo": split_undo_info(), "left": split_left("movies")}))
         if url.path == "/api/log":
@@ -1374,7 +1608,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/jobs":
             return self.reply(200, json.dumps(list(JOBS.values())[-5:]))
         if url.path == "/api/all":
-            return self.reply(200, json.dumps(everything()))
+            return self.reply(200, json.dumps({**everything(), "auth": mode}))
         if url.path == "/api/art":
             get = dict(urllib.parse.parse_qsl(url.query))
             if get.get("lib") in LIBRARIES and get.get("title"):
@@ -1399,10 +1633,86 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         self.reply(404, "not found", "text/plain")
 
+    def drain(self, length):
+        """Throw away a refused body in small pieces (unread data resets the connection): never held in memory, at most 1 MB."""
+        left = min(max(length, 0), MB)
+        while left:
+            chunk = self.rfile.read(min(left, 65536))
+            if not chunk:
+                break
+            left -= len(chunk)
+
+    def password_post(self):
+        """The checks for a POST in password mode. Returns the body of a signed-in request, or None when already answered.
+        Nothing is read into memory before the sender is known."""
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            length = -1
+        signing = self.path in ("/api/login", "/api/logout")
+        host, origin = self.headers.get("Host"), self.headers.get("Origin")
+        if length < 0 or self.headers.get("Transfer-Encoding"):
+            self.reply(400, "bad request", "text/plain", [("Connection", "close")])
+        elif not host_allowed(host):
+            self.drain(length)
+            self.refuse_host()
+        elif not signing and not session_ok(self.tokens()):
+            self.drain(length)
+            self.ask_sign_in()
+        elif self.headers.get("X-Cleaner") != "1" or (origin is not None and origin.lower() not in ("http://" + host.lower(), "https://" + host.lower())):
+            self.drain(length)
+            self.reply(403, "refused", "text/plain", [("Connection", "close")])
+        elif self.path == "/api/login":
+            self.login(length)
+        elif self.path == "/api/logout":
+            self.drain(length)
+            drop_sessions(self.tokens())
+            log.info("logout from %s", self.client_address[0])
+            self.reply(200, "{}", headers=[("Set-Cookie", session_cookie("", "; Max-Age=0"))])
+        else:
+            return self.rfile.read(length)
+
+    def login(self, length):
+        ip = self.client_address[0]
+        if length > LOGIN_BODY:
+            self.drain(length)
+            return self.reply(413, json.dumps({"error": "too large"}))
+        raw = self.rfile.read(length)
+        try:
+            password = json.loads(raw)["password"]
+            if not isinstance(password, str):
+                raise ValueError
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return self.reply(400, json.dumps({"error": "bad request"}))
+        wait = locked_for(ip)
+        if not wait:
+            with VERIFY_LOCK:
+                wait = locked_for(ip)  # the requests queued before this one may have locked it
+                if not wait:
+                    if verify_password(password):
+                        with AUTH_LOCK:
+                            FAILS.pop(ip, None)
+                        drop_sessions(self.tokens())
+                        token = new_session()
+                        log.info("login ok from %s", ip)
+                        return self.reply(200, "{}", headers=[("Set-Cookie", session_cookie(token))])
+                    log.warning("login failed from %s", ip)
+                    note_failure(ip)
+                    return self.reply(401, json.dumps({"error": "wrong password"}))
+        log.warning("login locked: refused %s", ip)
+        self.reply(429, json.dumps({"error": "too many tries"}), headers=[("Retry-After", str(int(wait) + (wait > int(wait))))])
+
     def do_POST(self):
-        raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))  # read first, or a refusal resets the connection
-        if not self.allowed():
-            return
+        if auth_mode() == "password":
+            raw = self.password_post()
+            if raw is None:
+                return
+            user = "password"  # Remote-User is never believed without the gate
+        else:
+            raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))  # read first, or a refusal resets the connection
+            if not self.allowed():
+                return
+            user = self.headers.get("Remote-User", "?")
         if self.headers.get("X-Cleaner") != "1":  # another website cannot send this header
             return self.reply(403, "refused", "text/plain")
         if self.path == "/api/clienterror":  # the page reports what went wrong on the user's screen (20 a minute at most)
@@ -1416,7 +1726,7 @@ class Handler(BaseHTTPRequestHandler):
                     log.error("page error (unreadable)")
             return self.reply(200, "{}")
         if self.path not in ("/api/clienterror",):
-            log.info("%s asked %s", self.headers.get("Remote-User", "?"), self.path)
+            log.info("%s asked %s", user, self.path)
         if READ_ONLY and self.path not in ("/api/ignore", "/api/unignore", "/api/secrets", "/api/seerr-test"):  # ignoring is a setting, not a file change
             return self.reply(200, json.dumps({"done": 0, "errors": ["preview mode: nothing was changed"]}))
         try:
@@ -1475,11 +1785,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--set-password"]:
+        sys.exit(set_password())
     os.umask(0o002)
     setup_logging()
     threading.Thread(target=scheduler, daemon=True).start()
     threading.Thread(target=seerr_scheduler, daemon=True).start()
-    if not TRUSTED_GATE:
-        log.warning("TRUSTED_GATE is not set: every web request is refused (the gate's address must be set)")
+    load_auth()
     log.info("start: gate %s, port %s, data %s, read-only %s, plex %s, schedule %s", ",".join(TRUSTED_GATE) or "-", PORT, DATA, READ_ONLY, bool(secret("plexUrl") and secret("plexToken")), settings()["schedule"]["on"])
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
