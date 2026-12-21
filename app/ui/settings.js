@@ -13,14 +13,14 @@ function saveBar(){
  const bar=$('bar'); bar.className='bar sbar'; bar.style.display='';
  bar.replaceChildren(h('p',{},h('b',{className:dirty?'dirty':'',textContent:dirty?'Unsaved changes':'All saved'}),readOnly?h('small',{textContent:'  Preview: nothing can be saved'}):''),h('button',{className:'btn primary',textContent:saving?'Saving...':'Save',disabled:saving||readOnly,onclick:saveAll}))}
 async function saveAll(){
- if(saving)return; saving=true; saveBar(); const errs=[], did=[];
+ if(saving)return; saving=true; saveBar(); const errs=[], did=[]; let note='';
  try{
   let r=await api('settings',draft); errs.push(...(r.errors||[])); if(!errs.length){did.push('settings'); prefs=JSON.parse(JSON.stringify(draft))}
-  if(!errs.length&&Object.keys(connDraft).length){r=await api('secrets',{seerrUrl:cv('seerrUrl'),seerrKey:cv('seerrKey'),plexUrl:cv('plexUrl'),plexToken:cv('plexToken')}); errs.push(...(r.errors||[])); if(!errs.length)did.push('connections')}
+  if(!errs.length&&Object.keys(connDraft).length){r=await api('secrets',{seerrUrl:cv('seerrUrl'),seerrKey:cv('seerrKey'),plexUrl:cv('plexUrl'),plexToken:cv('plexToken')}); errs.push(...(r.errors||[])); if(!errs.length){did.push('connections'); note=r.note||''}}
  }catch(e){errs.push('That did not work: '+e.message)}
  saving=false;
  if(errs.length){toast((did.length?'Settings saved, connections not: ':'')+errs[0]); saveBar(); return}
- toast('Saved: '+did.join(' and ')); draft=null; dirty=false; connDraft={}; document.querySelectorAll('#content input[type=password]').forEach(i=>i.value=''); saveBar();   // say All saved now: /api/all can be slow
+ toast('Saved: '+did.join(' and ')+(note?'. '+note:''),null,!!note); draft=null; dirty=false; connDraft={}; document.querySelectorAll('#content input[type=password]').forEach(i=>i.value=''); saveBar();   // say All saved now: /api/all can be slow
  try{await load(true)}catch(e){render()}}
 function connButtons(){
  const post=async(what,body)=>{try{return await api(what,body)}catch(e){return {errors:['That did not work: '+e.message]}}};
@@ -78,7 +78,7 @@ function duplicatesTab(s,p){
   h('div',{className:'inline'},sel([['smaller','Between equals, keep the smaller file'],['larger','Between equals, keep the larger file']],s.dupSize,v=>s.dupSize=v,'Size')),
   h('p',{className:'sub',textContent:'A better source means BluRay and WEB-DL over HDTV, DVD or a camera copy. HEVC (x265) gives smaller files at the same quality. With nothing ticked, the highest resolution wins. This only suggests which copy to keep: nothing moves to Junk until you press Move to Junk.'}))}
 function connectionsTab(s,p){
- p.append(h('p',{className:'sub',textContent:'Saved on the server in the cleaner\'s own settings. Keys are never shown again: leave a key box empty to keep the saved one. Test checks what is typed in the boxes, before you save.'}));
+ p.append(h('p',{className:'sub',textContent:'Saved on the server in the cleaner\'s own settings. Keys are never shown again: leave a key box empty to keep the saved one. If you change an address, type its key again. Test checks what is typed in the boxes, before you save.'}));
  p.append(h('details',{className:'sub'},h('summary',{textContent:'Where do I find these?'}),
   h('p',{},h('b',{textContent:'Seerr address'}),': the address you open Seerr at in your browser, with its port, for example http://192.168.1.20:5055 (use the server\'s IP address, not "localhost").'),
   h('ol',{},h('li',{textContent:'Open Seerr and sign in as the admin.'}),h('li',{textContent:'Click the gear (Settings), then General.'}),h('li',{textContent:'Copy the API Key shown at the top and paste it into "Seerr API key" here.'}),h('li',{textContent:'Press Test Seerr: it should say who it signed in as.'})),

@@ -425,15 +425,15 @@ code, sr = seerr_get(); assert code == 200 and sr["error"] and sr["failed"] == [
 assert post("api/secrets", {"seerrKey": LOGIN_KEY})["done"] == 1
 hang = socket.socket(); hang.bind(("127.0.0.1", 0)); hang.listen(1)                                          # Seerr accepts the call and never answers
 hang_url = "http://127.0.0.1:%d" % hang.getsockname()[1]
-assert post("api/secrets", {"seerrUrl": hang_url})["done"] == 1
+assert post("api/secrets", {"seerrUrl": hang_url, "seerrKey": LOGIN_KEY})["done"] == 1
 t0 = time.time(); code, sr = seerr_get(); took = time.time() - t0
 assert code == 200 and sr["error"] and sr["failed"] == [] and len(sr["history"]) == 20 and took < 10, (took, sr)
 t0 = time.time(); allv = json.loads(get("api/all")[1]); took = time.time() - t0                                # AC-5: unreachable: null, never slow
 assert allv["seerr"]["failed"] is None and took < 3.8, (took, allv["seerr"])
-assert post("api/secrets", {"seerrUrl": "http://127.0.0.1:1"})["done"] == 1
+assert post("api/secrets", {"seerrUrl": "http://127.0.0.1:1", "seerrKey": LOGIN_KEY})["done"] == 1
 code, sr = seerr_get(); assert sr["error"] and sr["failed"] == [], sr
 assert json.loads(get("api/all")[1])["seerr"]["failed"] is None
-assert post("api/secrets", {"seerrUrl": base})["done"] == 1; hang.close()
+assert post("api/secrets", {"seerrUrl": base, "seerrKey": LOGIN_KEY})["done"] == 1; hang.close()
 del FakeSeerr.calls[:]; app.SEERR_COUNT.clear()
 assert json.loads(get("api/all")[1])["seerr"]["failed"] == 2 and len(FakeSeerr.calls) == 1
 assert json.loads(get("api/all")[1])["seerr"]["failed"] == 2 and len(FakeSeerr.calls) == 1, "the count is cached for 60 s"
@@ -476,12 +476,12 @@ for exc, want in [(refused, "Seerr did not answer (is it running? check the addr
                   (urllib.error.HTTPError("u", 502, "x", {}, None), "Seerr said 502"), (OSError(111, "[Errno 111] Connection refused"), "Seerr did not answer (is it running? check the address)")]:
     assert app.seerr_error_text(exc) == want, (exc, app.seerr_error_text(exc))
 PLAIN = "Seerr did not answer (is it running? check the address)"; before_hist = app.read_json("seerr-retry.json", [])
-assert post("api/secrets", {"seerrUrl": "http://127.0.0.1:1"})["done"] == 1
+assert post("api/secrets", {"seerrUrl": "http://127.0.0.1:1", "seerrKey": LOGIN_KEY})["done"] == 1
 out = post("api/seerr-retry", {}); assert out["errors"] == [PLAIN] and out["done"] == 0, out
 assert app.read_json("seerr-retry.json", []) == before_hist, "an attempt that never reached Seerr leaves no history row"
 assert post("api/seerr-test", {})["errors"] == [PLAIN]
 code, sr = seerr_get(); assert sr["error"] == PLAIN and "Errno" not in json.dumps(sr) and "WinError" not in json.dumps(sr), sr
-assert post("api/secrets", {"seerrUrl": base})["done"] == 1
+assert post("api/secrets", {"seerrUrl": base, "seerrKey": LOGIN_KEY})["done"] == 1
 assert post("api/seerr-test", {"seerrUrl": base + "/seerr", "seerrKey": LOGIN_KEY})["errors"] == ["Seerr said 404"], "an address with a path is accepted, as in Save"
 FakeSeerr.extra = {"rows": [{"id": 100 + i, "type": "movie", "createdAt": "2026-12-01T00:00:00.000Z", "media": {"tmdbId": 5000 + i}} for i in range(49)], "page": {"pageInfo": {"results": 60}}}
 app.SEERR_COUNT.clear(); code, sr = seerr_get(); assert len(sr["failed"]) == 50 and sr["total"] == 60, sr.get("total")
@@ -782,6 +782,52 @@ for test, url_name, key_name, saved in ((app.test_seerr, "seerrUrl", "seerrKey",
     for body in ({}, {url_name: home + "/", key_name: ""}, {url_name: away, key_name: "typed-key"}):
         assert test(body)["done"] == 1, body
     assert {(int(away.rsplit(":", 1)[1]), saved)}.isdisjoint(seen) and (int(home.rsplit(":", 1)[1]), saved) in seen and (int(away.rsplit(":", 1)[1]), "typed-key") in seen, seen
+# a new address drops the saved key or token, so background calls never carry it to the new server
+both = {"seerrUrl": home, "seerrKey": "saved-seerr-key", "plexUrl": home, "plexToken": "saved-plex-token"}
+for url_name, key_name, word in (("seerrUrl", "seerrKey", "API key"), ("plexUrl", "plexToken", "token")):
+    assert app.save_secrets(dict(both))["done"] == 1
+    for same in (home, home + "/", home + "//"):   # unchanged, blank key: kept
+        out = app.save_secrets({url_name: same, key_name: ""}); assert out["done"] == 1 and "note" not in out and app.secret(key_name) == both[key_name], (same, out)
+    out = app.save_secrets({url_name: away, key_name: ""})
+    assert out["done"] == 1 and word in out["note"] and "again" in out["note"] and app.secret(key_name) == "" and app.secret(url_name) == away, out
+    other_key = "plexToken" if key_name == "seerrKey" else "seerrKey"
+    assert app.secret(other_key) == both[other_key], "the other service keeps its key"
+    assert app.save_secrets(dict(both))["done"] == 1
+    out = app.save_secrets({url_name: away, key_name: "new-key"}); assert "note" not in out and app.secret(key_name) == "new-key", out
+    assert app.save_secrets(dict(both))["done"] == 1
+    out = app.save_secrets({"clear": [url_name]}); assert app.secret(key_name) == "", "forgetting the address forgets its key too"
+    app.save_secrets({url_name: away}); assert app.secret(key_name) == ""
+assert app.same_address("http://NAS:80/", "http://nas") and app.same_address("https://nas:443/x/", "https://NAS/x")
+for a, b in (("http://nas", "https://nas"), ("http://nas", "http://nas:81"), ("http://nas/a", "http://nas/A"), ("http://nas", "http://nas@evil"), ("http://nas", "http://nas:99999")):
+    assert not app.same_address(a, b), (a, b)
+# the same holds over the page's own route
+app.save_secrets(dict(both)); out = post("api/secrets", {"seerrUrl": away, "seerrKey": ""}); assert out["note"] and app.secret("seerrKey") == ""
+del seen[:]; app.SEERR_COUNT.clear(); app.seerr_failed_count(); assert not seen, seen
+# a key from the environment goes only to the address from the environment
+app.save_secrets({"clear": list(app.SECRET_ENV)})
+env = {"SEERR_URL": home, "SEERR_API_KEY": "env-seerr-key", "PLEX_URL": home, "PLEX_TOKEN": "env-plex-token"}
+os.environ.update(env)
+assert app.secret("seerrKey") == "env-seerr-key" and app.secret("plexToken") == "env-plex-token"
+for url_name, key_name in (("seerrUrl", "seerrKey"), ("plexUrl", "plexToken")):
+    out = app.save_secrets({url_name: home + "/", key_name: ""}); assert "note" not in out and app.secret(key_name), out
+    out = app.save_secrets({url_name: away, key_name: ""}); assert "again" in out["note"] and app.secret(key_name) == "", out
+del seen[:]; app.SEERR_COUNT.clear(); app.seerr_failed_count(); app.plex_scan()
+assert not [x for x in seen if x[1] in env.values()], seen
+for test, url_name, key_name in ((app.test_seerr, "seerrUrl", "seerrKey"), (app.test_plex, "plexUrl", "plexToken")):
+    assert test({})["errors"] and test({url_name: away})["errors"]
+assert not [x for x in seen if x[1] in env.values()], seen
+app.save_secrets({"clear": list(app.SECRET_ENV)})
+os.environ["SEERR_URL"] = os.environ["PLEX_URL"] = ""   # a key with no address beside it in the environment is not sent anywhere
+app.save_secrets({"seerrUrl": away, "plexUrl": away}); assert app.secret("seerrKey") == "" and app.secret("plexToken") == ""
+for k in env: os.environ[k] = ""
+# the address and the token of one Plex run are read together: a change in the middle does not move the token
+app.save_secrets(dict(both)); del seen[:]; real_fetch = app.fetch
+def swap(url, **kw):
+    out = real_fetch(url, **kw); app.save_secrets({"plexUrl": away}); return out
+app.fetch = swap
+try: app.plex_scan()
+finally: app.fetch = real_fetch
+assert not [x for x in seen if x == (int(away.rsplit(":", 1)[1]), "saved-plex-token")], seen
 app.save_secrets({"clear": list(app.SECRET_ENV)})
 for s in spies: s.shutdown()
 unlock(); app.SESSIONS.clear(); os.remove(PW_FILE); app.PASSWORD = None

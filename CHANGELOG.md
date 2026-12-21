@@ -13,6 +13,7 @@ All notable changes to this project are listed here, in the style of [Keep a Cha
 - `docker-compose.password.yml`, to run with the password login and a published port.
 
 ### Security
+- Changing the Seerr or Plex address now forgets the saved key or token unless you type it again, so it is never sent to the new address. `SEERR_API_KEY` and `PLEX_TOKEN` are sent only to the address in `SEERR_URL` and `PLEX_URL`; if you set only the key in the environment, set the address there too or type the key in Settings.
 - A request whose length is doubtful (a body on GET, chunked, two or odd `Content-Length`) is refused and the connection closed, so nothing can be slipped in behind it through a proxy.
 - The main page can no longer be shown inside a frame.
 - Stalled connections are dropped after 30 seconds, and control characters are written out in the log.
