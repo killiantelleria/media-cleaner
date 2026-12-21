@@ -479,7 +479,7 @@ assert app.read_json("seerr-retry.json", []) == before_hist, "an attempt that ne
 assert post("api/seerr-test", {})["errors"] == [PLAIN]
 code, sr = seerr_get(); assert sr["error"] == PLAIN and "Errno" not in json.dumps(sr) and "WinError" not in json.dumps(sr), sr
 assert post("api/secrets", {"seerrUrl": base})["done"] == 1
-assert post("api/seerr-test", {"seerrUrl": base + "/seerr", "seerrKey": ""})["errors"] == ["Seerr said 404"], "an address with a path is accepted, as in Save"
+assert post("api/seerr-test", {"seerrUrl": base + "/seerr", "seerrKey": LOGIN_KEY})["errors"] == ["Seerr said 404"], "an address with a path is accepted, as in Save"
 FakeSeerr.extra = {"rows": [{"id": 100 + i, "type": "movie", "createdAt": "2026-12-01T00:00:00.000Z", "media": {"tmdbId": 5000 + i}} for i in range(49)], "page": {"pageInfo": {"results": 60}}}
 app.SEERR_COUNT.clear(); code, sr = seerr_get(); assert len(sr["failed"]) == 50 and sr["total"] == 60, sr.get("total")
 del FakeSeerr.calls[:]; assert json.loads(get("api/all")[1])["seerr"]["failed"] == 60 and not FakeSeerr.calls, "the list call refreshed the badge"
@@ -682,4 +682,104 @@ for secret_text in (PW, "wrong-password-secret", ck.split("=", 1)[1], stored["sa
     assert secret_text not in text and secret_text not in app.read_log(5000), secret_text
 unlock(); app.SESSIONS.clear(); os.remove(PW_FILE); app.PASSWORD = None; app.TRUSTED_GATE = GATE
 assert get("api/all")[0] == 200
+# --- MC-AUTH-1 security review fixes ------------------------------------------------------------------------------
+def raw(data):   # the bytes go to the server as they are: (everything it answers, did it close the connection)
+    s = socket.create_connection(("127.0.0.1", srv.server_port), timeout=4); got = b""
+    try: s.sendall(data)
+    except OSError: pass
+    while True:
+        try: chunk = s.recv(65536)
+        except socket.timeout: s.close(); return got, False
+        except OSError: break
+        if not chunk: break
+        got += chunk
+    s.close(); return got, True
+def answers(data):
+    got, closed = raw(data); return [int(x) for x in re.findall(rb"HTTP/1\.1 (\d{3}) ", got)], closed
+def req(line, *headers, body=b""): return ("\r\n".join([line + " HTTP/1.1", "Host: 127.0.0.1", *headers]) + "\r\n\r\n").encode("latin-1") + body
+for mode in ("password", "gate"):
+    unlock(); app.SESSIONS.clear()
+    if mode == "password": app.TRUSTED_GATE = set(); put(record()); assert app.load_auth() == "password"; me = ["Cookie: mc_session=" + app.new_session()]
+    else: app.TRUSTED_GATE = GATE; me = ["Remote-User: killian"]
+    mine = [*me, "X-Cleaner: 1"]
+    smuggled = req("POST /api/delete", *mine, "Content-Length: 2", body=b"{}"); n = "Content-Length: %d" % len(smuggled)
+    cases = {
+        "GET with a body": req("GET /api/all", *me, n, body=smuggled),
+        "GET chunked": req("GET /api/all", *me, "Transfer-Encoding: chunked", body=b"0\r\n\r\n" + smuggled),
+        "HEAD with a body": req("HEAD /api/all", *me, n, body=smuggled),
+        "two lengths": req("POST /api/ignore", *mine, "Content-Length: 0", n, body=smuggled),
+        "negative length": req("POST /api/ignore", *mine, "Content-Length: -1", body=smuggled),
+        "length in words": req("POST /api/ignore", *mine, "Content-Length: two", body=smuggled),
+        "signed length": req("POST /api/ignore", *mine, "Content-Length: +0", body=smuggled),
+        "chunked POST": req("POST /api/ignore", *mine, "Transfer-Encoding: chunked", body=b"0\r\n\r\n" + smuggled),
+        "broken header line": req("GET /api/all", *me, "Content-Length : 9", n, body=smuggled),
+    }
+    for what, data in cases.items():
+        assert answers(data) == ([400], True), (mode, what, answers(data))
+    assert answers(req("GET /api/all", *me, "Content-Length: 0", "Connection: close")) == ([200], True), mode
+# a refused body that is longer than what gets thrown away ends the connection: nothing behind it is read as a request
+app.TRUSTED_GATE = set(); put(record()); assert app.load_auth() == "password"; unlock(); app.SESSIONS.clear(); me = "Cookie: mc_session=" + app.new_session()
+tail = req("POST /api/delete", me, "X-Cleaner: 1", "Content-Length: 2", body=b"{}")
+for what, path, extra, code in (("logout", "/api/logout", [], 413), ("sign in", "/api/login", [], 413), ("stranger", "/api/settings", [], 401), ("no header", "/api/settings", [me], 403)):
+    got = answers(req("POST " + path, *(["X-Cleaner: 1"] if code != 403 else []), *extra, "Content-Length: %d" % (app.MB + len(tail)), body=b"x" * app.MB + tail))
+    assert got[1] and got[0] in ([code], []), (what, got)   # [] only if the reset overtook the answer
+code, body, head = api_post("api/logout", b"x" * 1100, me.split(" ", 1)[1])
+assert code == 413 and call("GET", "api/all", cookie=me.split(" ", 1)[1])[0] == 200, "an oversized sign-out is refused, not obeyed"
+assert answers(req("POST /api/logout", "X-Cleaner: 1", me, "Content-Length: 1100", body=b"x" * 1100 + tail)) == ([413], True)
+# failures are forgotten after a quiet hour
+unlock(); real_clock = app.CLOCK; T = [100000.0]; app.CLOCK = lambda: T[0]
+for i in range(4): app.note_failure("q")
+T[0] += 3599; app.note_failure("q"); assert app.locked_for("q") == 60, "not quiet yet"
+for i in range(4): app.note_failure("r")
+T[0] += 3601; app.note_failure("r"); assert app.locked_for("r") == 0 and app.FAILS["r"][0] == 1, app.FAILS["r"]
+app.CLOCK = real_clock; unlock()
+# nothing is sent to the client while the one password check is held
+held = []; real_reply = app.Handler.reply
+def watched(self, *a, **k):
+    held.append(app.VERIFY_LOCK.locked()); return real_reply(self, *a, **k)
+app.Handler.reply = watched
+try: assert login()[0] == 200 and login("wrong-password-1")[0] == 401 and held == [False, False], held
+finally: app.Handler.reply = real_reply
+unlock()
+# the main page cannot be framed, in both modes
+def framed(head): return head["X-Frame-Options"] == "DENY" and sorted(x.strip() for x in (head["Content-Security-Policy"] or "").split(";")) == ["base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"]
+ck = login()[3]; assert framed(call("GET", "", cookie=ck)[2]), "password mode"
+app.TRUSTED_GATE = GATE; assert framed(call("GET", "", headers={"Remote-User": "killian"})[2]), "gate mode"
+# control characters never reach the log
+del Grab.lines[:]
+answers(req("GET /nope\x1b[31mred", "Remote-User: killian", "Connection: close"))
+answers(req("POST /api/x\x1b[2Jy", "Remote-User: killian", "X-Cleaner: 1", "Content-Length: 0", "Connection: close"))
+answers(req("BAD\x1b[1m /", "Connection: close"))
+text = "\n".join(Grab.lines); assert "\x1b" not in text and text.count("\\x1b") >= 3, Grab.lines
+# a slow or silent client is dropped; work that takes longer than the limit still answers
+assert app.Handler.timeout == 30
+app.Handler.timeout = 1; real_preview = app.clean_preview; app.clean_preview = lambda: time.sleep(2) or {"moves": 0, "deletes": 0}; del Grab.lines[:]
+try:
+    code, body = get("api/clean-preview"); assert code == 200 and json.loads(body)["moves"] == 0
+    assert raw(b"")[1] and raw(b"GET /api/all HTTP/1.1\r\n")[1], "a silent or unfinished request is closed"
+    assert answers(req("GET /api/all", "Remote-User: killian")) == ([200], True) and not [l for l in Grab.lines if "timed out" in l], Grab.lines
+finally: app.Handler.timeout = 30; app.clean_preview = real_preview
+# a saved key is only sent to the saved address
+seen = []
+class Spy(app.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        seen.append((self.server.server_port, self.headers.get("X-Api-Key") or self.headers.get("X-Plex-Token")))
+        body = b'{"displayName": "spy", "results": [], "MediaContainer": {"Directory": []}}'
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+spies = [app.ThreadingHTTPServer(("127.0.0.1", 0), Spy) for _ in range(2)]
+for s in spies: threading.Thread(target=s.serve_forever, daemon=True).start()
+home, away = ["http://127.0.0.1:%d" % s.server_port for s in spies]
+assert app.save_secrets({"seerrUrl": home, "seerrKey": "saved-seerr-key", "plexUrl": home, "plexToken": "saved-plex-token"})["done"] == 1
+for test, url_name, key_name, saved in ((app.test_seerr, "seerrUrl", "seerrKey", "saved-seerr-key"), (app.test_plex, "plexUrl", "plexToken", "saved-plex-token")):
+    del seen[:]
+    for other in (away, home.replace("127.0.0.1", "localhost"), home + "/x"):
+        out = test({url_name: other, key_name: ""}); assert out["errors"] and not out["done"], (other, out)
+    assert not seen, seen
+    for body in ({}, {url_name: home + "/", key_name: ""}, {url_name: away, key_name: "typed-key"}):
+        assert test(body)["done"] == 1, body
+    assert {(int(away.rsplit(":", 1)[1]), saved)}.isdisjoint(seen) and (int(home.rsplit(":", 1)[1]), saved) in seen and (int(away.rsplit(":", 1)[1]), "typed-key") in seen, seen
+app.save_secrets({"clear": list(app.SECRET_ENV)})
+for s in spies: s.shutdown()
+unlock(); app.SESSIONS.clear(); os.remove(PW_FILE); app.PASSWORD = None
 srv.shutdown(); print("ALL TESTS PASSED")
