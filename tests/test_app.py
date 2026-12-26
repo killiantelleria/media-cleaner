@@ -65,6 +65,19 @@ back = "media/movies/Old Film (1999)/Old Film (1999).mkv"
 mk(back, 5); r = app.restore([film]); assert r["done"] == 0 and "already there" in r["errors"][0] and os.path.getsize(os.path.join(d, back)) == 5 and there(film), r   # never over a file
 os.remove(os.path.join(d, back)); r = app.restore([film, ep]); assert r["done"] == 2 and not r["errors"], r
 assert there(back) and there("media/tv/Show B/Season 1/Show B S01E01.mkv") and not there(film) and not there("_recycle/radarr/Old Film (1999)") and there("_recycle/radarr") and there("_recycle/sonarr")
+# a restore that fails leaves no folder behind: nothing to move, or a move that fails
+for gone in ("_recycle/radarr/Nope (2000)/Nope.mkv", "media/tv/Nope/S01/a.txt"):
+    r = app.restore([gone]); assert r["done"] == 0 and r["errors"] and not there("media/movies/Nope (2000)") and not there("media/tv/Nope"), (gone, r)
+stuck = "_recycle/sonarr/New Show/Season 1/e.mkv"; mk(stuck); os.makedirs(os.path.join(d, "media/tv/Kept Show"), exist_ok=True); mk("_recycle/sonarr/Kept Show/Season 9/e.mkv")
+real_rename = app.os.rename
+def no_rename(a, b): raise OSError("cannot move across devices")
+app.os.rename = no_rename
+try: r = app.restore([stuck, "_recycle/sonarr/Kept Show/Season 9/e.mkv"])
+finally: app.os.rename = real_rename
+assert r["done"] == 0 and len(r["errors"]) == 2 and there(stuck), r
+assert not there("media/tv/New Show") and not there("media/tv/Kept Show/Season 9") and there("media/tv/Kept Show"), "only the folders this restore made are removed"
+assert app.delete_junk(paths=[stuck, "_recycle/sonarr/Kept Show/Season 9/e.mkv"])["done"] == 2
+os.rmdir(os.path.join(d, "media/tv/Kept Show"))
 # nothing outside the bins: paths that climb out, and folders in _recycle that are not an arr's
 mk("outside/secret.txt")
 for bad in ("_recycle/radarr/../../outside/secret.txt", "_recycle/sonarr/../../outside/secret.txt", "_recycle/radarr/../sonarr/x.mkv", "_recycle/other/x.txt"):
@@ -119,6 +132,19 @@ def one_day(days, read_only=False):
     app.delete_junk(); return out
 assert one_day(7) == (True, False, True), "schedule off: junk older than 7 days is still erased, once a day"
 assert one_day(0) == (False, False, True) and one_day(7, read_only=True) == (False, False, True)
+# a purge that fails is not tried again until tomorrow and does not hold up the scheduled clean
+app.write_json("settings.json", app.clean_settings({"purgeDays": 7, "schedule": {"on": True}}))
+ticks, purges, runs, real = [], [], [], (app.time.sleep, app.delete_junk, app.next_run, app.run_auto)
+def tick(s):
+    ticks.append(s)
+    if len(ticks) == 3: raise Stop
+def broken(*a, **k): purges.append(a); raise OSError("disk trouble")
+app.time.sleep, app.delete_junk = tick, broken
+app.next_run, app.run_auto = lambda plan, now: datetime.datetime.min, lambda how: runs.append(how) or {}
+try: app.scheduler()
+except Stop: pass
+finally: app.time.sleep, app.delete_junk, app.next_run, app.run_auto = real
+assert len(purges) == 1 and runs == ["schedule"] * 3, (len(purges), runs)
 os.remove(os.path.join(app.CONFIG, "settings.json"))
 __import__("shutil").rmtree(os.path.join(d, "media/movies/Old Film (1999)")); __import__("shutil").rmtree(os.path.join(d, "media/tv/Show B"))
 # put back what the tests below expect in Junk
@@ -343,11 +369,14 @@ one, two = "_recycle/radarr/Web Film (2001)/Web Film.mkv", "_recycle/sonarr/Web 
 mk(one); mk(two)
 assert {j["path"]: j["from"] for j in json.loads(get("api/all")[1])["junk"] if j["path"] in (one, two)} == {one: "radarr", two: "sonarr"}
 app.READ_ONLY = True
-for route, body in (("delete", {"paths": [one]}), ("delete", {}), ("restore", {"paths": [one]})):
+for route, body in (("delete", {"paths": [one]}), ("restore", {"paths": [one]})):
     assert call(route, body)["done"] == 0, (route, body)
 app.READ_ONLY = False
 junk_before = len(app.junk_list())
-assert call("delete", {"paths": []})["done"] == 0 and call("delete", {"paths": None})["done"] == 0 and len(app.junk_list()) == junk_before and len(app.bin_list()) == 2
+assert call("delete", {"paths": []})["done"] == 0
+for raw in (b"{}", b"", b"[]", b"null", b'["paths"]', b'{"paths": null}', b'{"paths": "all"}', b'{"paths": {}}'):   # without a list of paths, "everything" is never assumed
+    r = json.loads(get("api/delete", data=raw, extra={"X-Cleaner": "1"})[1]); assert r["done"] == 0 and r["errors"] == ["reload the page and try again"], (raw, r)
+assert len(app.junk_list()) == junk_before and len(app.bin_list()) == 2
 assert call("delete", {"paths": [one]})["done"] == 1 and [j["path"] for j in app.bin_list()] == [two] and len(app.junk_list()) == junk_before
 assert call("restore", {"paths": [two]})["done"] == 1 and os.path.exists(os.path.join(d, "media/tv/Web Show/Season 2/e.mkv")) and not app.bin_list()
 __import__("shutil").rmtree(os.path.join(d, "media/tv/Web Show"))
@@ -420,10 +449,13 @@ assert app.split_left("movies") == [{"folder": "Bond Collection", "film": "Goldf
 assert json.loads(get("api/split")[1])["left"] == app.split_left("movies") and json.loads(get("api/split")[1])["items"] == []
 assert app.split_undo()["done"] == 1 and app.split_left("movies") == [] and len(app.split_plan("movies")) == 2, "undone: nothing left behind"
 shutil.rmtree(os.path.join(d, "media/movies/Bond Collection"))
-left = len(app.junk_list())
+listed = [j["path"] for j in json.loads(get("api/all")[1])["junk"]]   # what "Delete all junk" sends: what the page shows
+assert listed and len(listed) == len(app.junk_list())
 assert get("api/settings", data=b'{"purgeDays": 7}', extra={"X-Cleaner": "1"})[0] == 200 and app.settings()["purgeDays"] == 7
-assert json.loads(get("api/delete", data=b"{}", extra={"X-Cleaner": "1"})[1])["done"] == left
-assert app.junk_list() == [] and os.path.exists(os.path.join(d, show, "Show A S01E01.mkv"))
+late = "_recycle/radarr/Late Film (2002)/Late Film.mkv"; mk(late)   # an arr bins a file while the page is open
+assert call("delete", {"paths": listed})["done"] == len(listed)
+assert app.junk_list() == [] and [j["path"] for j in app.bin_list()] == [late] and os.path.exists(os.path.join(d, show, "Show A S01E01.mkv")), "a file the page did not list survives Delete all"
+assert app.delete_junk(paths=[late])["done"] == 1
 # --- connections typed in Settings, and the daily Seerr retry (a fake Seerr on a thread) -------------------------
 class FakeSeerr(app.BaseHTTPRequestHandler):
     failed = [{"id": 57, "type": "movie", "createdAt": "2026-12-17T19:34:10.000Z", "requestedBy": {"displayName": "killiantelleria"}, "media": {"tmdbId": 1001, "mediaType": "movie"}},

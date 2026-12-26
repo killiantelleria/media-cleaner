@@ -56,6 +56,25 @@ def t_bin_restore(b):
     p = page(b); card(p, "Show B").locator(".pick input").click(); p.click("#bar button.primary")
     assert sent(p, "/api/restore") == [{"paths": [SON["path"]]}], posted("/api/restore")
 
+def t_bin_same_title(b):   # a film and a series with one title are two cards: files, ticks, side panel and count stay apart
+    film = item("_recycle/radarr/Fargo (1996)/Fargo.mkv", "movies", "Fargo", "Fargo.mkv", "radarr", 2)
+    fnfo = item("media/movies/Fargo/a.nfo", "movies", "Fargo", "a.nfo", "cleaner", 1, 10**6)
+    show = item("_recycle/sonarr/Fargo/Season 1/e1.mkv", "tv", "Fargo", "Season 1/e1.mkv", "sonarr", 1)
+    snfo = item("media/tv/Fargo/Season 1/e1.nfo", "tv", "Fargo", "Season 1/e1.nfo", "cleaner", 5, 10**6)
+    p = page(b, [film, fnfo, show, snfo])
+    assert card(p, "Fargo").count() == 2, card(p, "Fargo").count()
+    movie, series = p.locator("#content .poster:has-text('Movie ·')"), p.locator("#content .poster:has-text('TV ·')")
+    p.click("#strip button:text-is('Select them')")   # only the series is due soon: the film's files are not touched
+    assert p.evaluate("[...picked]") == ["junk:" + snfo["path"]], p.evaluate("[...picked]")
+    p.click("#bar button[aria-label='Clear selection']")
+    movie.locator(".pick input").click()
+    assert p.inner_text("#bar b") == "1 selected" and p.locator("#bar button.primary").inner_text().strip() == "Restore 2 files"
+    series.locator(".pick input").click(); assert p.inner_text("#bar b") == "2 selected", p.inner_text("#bar b")
+    movie.locator(".open").click(); p.wait_for_selector("#drawer .frow")
+    t = text(p, "#drawer"); assert p.locator("#drawer .frow").count() == 2 and "Radarr" in t and "Sonarr" not in t and text(p, "#drawer h2") == "Fargo", t
+    p.click("#drawer .dprev"); t = text(p, "#drawer"); assert "Sonarr" in t and "Radarr" not in t and text(p, "#drawer h2") == "Fargo", t   # the series comes first: it is due sooner
+    p.click("#drawer .close"); assert not p.errors, p.errors
+
 def t_bin_phone(b):   # 390 px with the three buttons of the bar, and the drawer: no sideways scroll, no small target
     p = page(b, width=390); card(p, "Old Film").locator(".pick input").click()
     assert no_h_scroll(p) and not short_controls(p) and not small_hits(p), (short_controls(p), small_hits(p))

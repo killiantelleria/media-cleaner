@@ -106,7 +106,7 @@ def t_mcux3_3_ac6(b):   # Junk: a card tick selects every file; Restore F files;
         p.wait_for_timeout(100)
     assert [sorted(x["paths"]) for x in posted("/api/restore")] == [paths(JUNK, ["Show A"])], posted("/api/restore")
 
-def t_mcux3_3_junk_delete_all(b):   # the button says it deletes ALL of Junk (whole-Junk count, not the selection), is set apart, and posts /api/delete {}
+def t_mcux3_3_junk_delete_all(b):   # the button says it deletes ALL of Junk (whole-Junk count, not the selection), is set apart, and posts every listed path
     p = open_page(b, 1280, junk=JUNK); goto(p, "Junk"); p.wait_for_selector(".poster"); tick(p, "Show B")   # 1 of 2 titles, 2 of 5 files
     d = p.locator("#bar button.danger"); assert d.inner_text().strip() == "Delete all junk (5 files)...", d.inner_text()
     assert d.get_attribute("title") == "Deletes everything in Junk, not only the titles you ticked" and p.locator("#bar button.primary").inner_text().strip() == "Restore 2 files"
@@ -116,7 +116,7 @@ def t_mcux3_3_junk_delete_all(b):   # the button says it deletes ALL of Junk (wh
     for _ in range(40):
         if posted("/api/delete"): break
         p.wait_for_timeout(100)
-    assert posted("/api/delete") == [{}], posted("/api/delete")
+    assert [sorted(x["paths"]) for x in posted("/api/delete")] == [sorted(f["path"] for f in JUNK)], posted("/api/delete")
 
 def t_mcux3_3_focus_and_opts(b):   # Select all (strip and bar) keeps keyboard focus; a redraw from art keeps badge/meta opts
     p = open_page(b, 1280, tv=MANY)
