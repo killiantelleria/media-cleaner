@@ -28,7 +28,7 @@ function connButtons(){
  return [forget('seerrKey','Seerr key','Daily retries stop until you type a key again.','Seerr key forgotten'),forget('plexToken','Plex token','The cleaner will stop telling Plex to rescan until you type a token again.','Plex token forgotten'),
   h('button',{className:'btn',textContent:'Test Seerr',onclick:async()=>{const r=await post('seerr-test',{seerrUrl:cv('seerrUrl'),seerrKey:cv('seerrKey')}); toast(r.errors.length?r.errors[0]:'Seerr works: signed in as '+r.who+'. Failed requests waiting: '+r.failed)}}),
   h('button',{className:'btn',textContent:'Test Plex',onclick:async()=>{const r=await post('plex-test',{plexUrl:cv('plexUrl'),plexToken:cv('plexToken')}); toast(r.errors.length?r.errors[0]:'Plex works: '+r.libraries+' libraries')}})]}
-const purgeNote=d=>d>0?' Files that have been in Junk for more than '+d+' days are deleted for good at each run.':'';
+const purgeNote=d=>d>0?' Files that have been in Junk for more than '+d+' days are deleted for good, checked once a day even with this off.':'';
 let cleaning=false;
 async function runClean(expect){   // the saved settings run; expect = the deletions the dialog showed (the server refuses the run if more are due now); the toast says what moved and what was deleted from Junk
  if(cleaning)return; cleaning=true; toast('Working...',null,true); let r;

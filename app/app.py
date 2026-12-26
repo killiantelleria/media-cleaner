@@ -2,7 +2,8 @@
 """Media cleaner: find junk in movies/ and tv/, move it to a quarantine, restore or delete it.
 
 Nothing is removed by a scan. "Move to junk" only renames files into JUNK (same disk,
-instant, restorable). Only "Delete for good" erases, and only inside JUNK.
+instant, restorable). Only "Delete for good" and the purge by age erase, and only inside JUNK and the two
+recycle bins of Radarr and Sonarr (ARR_BINS).
 Standard library only.
 """
 import datetime, gzip, logging, logging.handlers, traceback, hashlib, hmac, json, os, re, shutil, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
@@ -13,6 +14,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 DATA = os.path.realpath(os.environ.get("DATA_DIR", "/data"))
 JUNK = os.path.join(DATA, "_junk")
 LIBRARIES = {"tv": os.environ.get("TV_DIR", "media/tv"), "movies": os.environ.get("MOVIES_DIR", "media/movies")}
+# Radarr and Sonarr can move what they delete or replace into DATA/_recycle/<app> (their "Recycling Bin" setting).
+# They keep the folder inside the library, set the file's time to the moment it was binned, and erase it themselves.
+ARR_BINS = {"radarr": "movies", "sonarr": "tv"}
 CONFIG = os.environ.get("CONFIG_DIR", "/config")          # settings, run log, poster cache
 TMDB_KEY = os.environ.get("TMDB_API_KEY", "")            # optional: your own free TMDB key
 # Seerr and Plex are optional. Their address and key are typed in Settings > Connections (kept in CONFIG/secrets.json,
@@ -364,10 +368,23 @@ def run_auto(how, expect_deletes=None):
         return entry
 
 
+def daily_purge(done):
+    """Once a day, with the scheduled clean on or off: erase what has been in Junk longer than the purge days.
+    'done' is the day of the last look; returns today."""
+    today = datetime.date.today()
+    if done != today:
+        days = settings()["purgeDays"]
+        if days and not READ_ONLY:
+            with LOCK:
+                delete_junk(days)
+    return today
+
+
 def scheduler():
-    due, seen = None, None
+    due, seen, purged = None, None, None
     while True:
         try:
+            purged = daily_purge(purged)
             plan = settings()["schedule"]
             if plan != seen:  # new or changed: wait for the next occurrence, do not run at once
                 seen, due = plan, next_run(plan, datetime.datetime.now())
@@ -773,6 +790,15 @@ def junk_stamp(stamp):
         return 0
 
 
+def junk_item(path, lib, parts, size, ts, source, empty=False):
+    """One row of the Junk page. 'parts' is the path inside the library; 'from' says who put it there."""
+    top = parts[0] if len(parts) > 1 or empty else os.path.splitext(parts[0])[0]
+    title, year = title_of(top)
+    return {"path": path, "lib": lib, "group": title, "year": year, "folder": parts[0] if len(parts) > 1 else "",
+            "name": "/".join(parts[1:]) or parts[0], "size": size, "cat": "junked", "from": source,
+            "junked": datetime.date.fromtimestamp(ts).isoformat() if ts else "", "junkedTs": ts}   # junked: the day (shown in the drawer); junkedTs: the exact stamp, the page counts the days left from it
+
+
 def junk_list():
     items, stamps = [], read_json("junked.json", {})
     if not isinstance(stamps, dict):
@@ -784,13 +810,45 @@ def junk_list():
             rel = os.path.relpath(path, JUNK).replace(os.sep, "/")
             lib = next((k for k, v in LIBRARIES.items() if rel.startswith(v + "/")), "tv")
             parts = rel[len(LIBRARIES[lib]) + 1:].split("/")
-            top = parts[0] if len(parts) > 1 or not name else os.path.splitext(parts[0])[0]
-            title, year = title_of(top)
-            ts = junk_stamp(stamps.get(rel))  # junked: the day (shown in the drawer); junkedTs: the exact stamp, the page counts the days left from it
-            items.append({"path": rel, "lib": lib, "group": title, "year": year, "folder": parts[0] if len(parts) > 1 else "",
-                          "name": "/".join(parts[1:]) or parts[0], "size": os.path.getsize(path) if name else 0, "cat": "junked",
-                          "junked": datetime.date.fromtimestamp(ts).isoformat() if ts else "", "junkedTs": ts})
+            items.append(junk_item(rel, lib, parts, os.path.getsize(path) if name else 0, junk_stamp(stamps.get(rel)), "cleaner", not name))
     return sorted(items, key=lambda i: i["path"].lower())
+
+
+def arr_bin(source):
+    """The folder of one arr's recycle bin, or None when it is a link (or sits behind one): a link could lead anywhere."""
+    path = os.path.join(DATA, "_recycle", source)
+    return path if os.path.realpath(path) == path else None
+
+
+def bin_list():
+    """The files in the recycle bins of Radarr and Sonarr. Links are not listed."""
+    items = []
+    for source, lib in ARR_BINS.items():
+        base = arr_bin(source)
+        for folder, _, files in os.walk(base) if base else ():
+            for name in files:
+                path = os.path.join(folder, name)
+                if os.path.islink(path):
+                    continue
+                try:
+                    info = os.stat(path)
+                except OSError:  # the arr erased it while we looked
+                    continue
+                parts = os.path.relpath(path, base).replace(os.sep, "/").split("/")
+                items.append(junk_item("_recycle/%s/%s" % (source, "/".join(parts)), lib, parts, info.st_size, junk_stamp(info.st_mtime), source))
+    return sorted(items, key=lambda i: i["path"].lower())
+
+
+def junk_place(path):
+    """For a path on the Junk page: (the folder it is held in, the folder it goes back to, its path inside both)."""
+    for source, lib in ARR_BINS.items():
+        prefix = "_recycle/%s/" % source
+        if path.startswith(prefix):
+            held = arr_bin(source)
+            if not held:
+                raise ValueError("the recycle folder is a link, so it is left alone")
+            return held, os.path.join(DATA, LIBRARIES[lib]), path[len(prefix):]
+    return JUNK, DATA, path
 
 
 def ignore(library, paths, undo=False):
@@ -826,7 +884,7 @@ def version_info():
 def everything():
     disk = shutil.disk_usage(DATA)
     began = time.time()
-    data = {"tv": scan("tv"), "movies": scan("movies"), "junk": junk_list(),
+    data = {"tv": scan("tv"), "movies": scan("movies"), "junk": junk_list() + bin_list(),
             "disk": {"used": disk.used, "total": disk.total}, "readOnly": READ_ONLY,
             "settings": settings(), "runs": read_json("runs.json", [])[:5],
             "plex": {"set": bool(secret("plexUrl") and secret("plexToken"))}, "conn": connections(),
@@ -1308,13 +1366,14 @@ def restore(paths):
     done, errors = 0, []
     for rel in paths:
         try:
-            source, target = inside(JUNK, rel), inside(DATA, rel)
+            held, home, inner = junk_place(rel)
+            source, target = inside(held, inner), inside(home, inner)
             if os.path.exists(target):
                 raise OSError("a file with that name is already there")
             os.makedirs(os.path.dirname(target), exist_ok=True)
             os.rename(source, target)
             done += 1
-            prune(os.path.dirname(source), os.path.realpath(JUNK))
+            prune(os.path.dirname(source), os.path.realpath(held))
         except (OSError, ValueError) as e:
             errors.append("%s: %s" % (rel, e))
     log.info("restore: %d restored, %d problems %s", done, len(errors), errors[:3])
@@ -1346,20 +1405,27 @@ def junk_older_than(days, now=None):
     return out
 
 
-def delete_junk(older_than_days=0, now=None):
-    """Erase from junk only: all of it, or what has been there longer than N days."""
-    items = junk_older_than(older_than_days, now) if older_than_days else junk_list()
+def delete_junk(older_than_days=0, now=None, paths=None):
+    """Erase from Junk and the two recycle bins only: what is listed in 'paths', or everything. With days: only what the
+    cleaner itself junked longer ago than that (Radarr and Sonarr empty their own bins by age)."""
+    items = junk_older_than(older_than_days, now) if older_than_days else junk_list() + bin_list()
+    errors = []
+    if paths is not None:  # an empty choice erases nothing
+        listed = {i["path"]: i for i in items}
+        errors = ["%s: not in Junk" % p for p in paths if p not in listed]
+        items = [listed[p] for p in paths if p in listed]
     done = 0
     for item in items:
         try:
-            path = inside(JUNK, item["path"])
+            held, _, inner = junk_place(item["path"])
+            path = inside(held, inner)
             os.rmdir(path) if os.path.isdir(path) else os.remove(path)
             done += 1
-            prune(os.path.dirname(path), os.path.realpath(JUNK))
-        except (OSError, ValueError):
-            pass
-    log.info("delete for good: %d files%s", done, " older than %d days" % older_than_days if older_than_days else "")
-    return {"done": done, "errors": []}
+            prune(os.path.dirname(path), os.path.realpath(held))
+        except (OSError, ValueError) as e:
+            errors.append("%s: %s" % (item["path"], e))
+    log.info("delete for good: %d files%s, %d problems %s", done, " older than %d days" % older_than_days if older_than_days else "", len(errors), errors[:3])
+    return {"done": done, "errors": errors[:20]}
 
 
 # --- optional built-in password login (only when no gate is set) ---------------
@@ -1863,7 +1929,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, json.dumps(restore(body.get("paths", []))))
         if self.path == "/api/delete":
             with LOCK:
-                return self.reply(200, json.dumps(delete_junk()))
+                return self.reply(200, json.dumps(delete_junk(paths=(body.get("paths") or []) if "paths" in body else None)))
         self.reply(404, "not found", "text/plain")
 
 

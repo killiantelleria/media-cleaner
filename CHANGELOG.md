@@ -2,6 +2,16 @@
 
 All notable changes to this project are listed here, in the style of [Keep a Changelog](https://keepachangelog.com).
 
+## [1.4.0] - 2026-12-26
+
+### Added
+- The Junk page also lists the recycle bins of Radarr and Sonarr (`_recycle/radarr` and `_recycle/sonarr` in the data folder): name, which app deleted the file, size and date. Restore puts a file back in its library and never overwrites one. See [docs/recycle-bin.md](docs/recycle-bin.md).
+- "Delete for good" for the chosen files only, from the bar or from the side panel, next to "Delete all junk".
+
+### Changed
+- "Delete from Junk after N days" now runs once a day, also when the scheduled clean is off (before, it ran only during a clean). It is still off by default. **If you had set it with the schedule off, old files in Junk are now deleted when the new version starts.** It covers only the files the cleaner moved; Radarr and Sonarr empty their own bins.
+- "Delete all junk" includes the two recycle bins, and a file that cannot be deleted is now reported.
+
 ## [1.3.0] - 2026-12-21
 
 ### Added

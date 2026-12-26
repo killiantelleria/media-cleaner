@@ -21,7 +21,7 @@ It reads your folders directly, so none of these apps is required.
 | Plex | Asks Plex to rescan after changes and, by default, empties Plex's trash afterwards | Optional (address and token) |
 | Seerr | Posters, and once a day or on demand sends failed requests again | Optional (address and API key) |
 | Jellyfin | Folders only: there is no Jellyfin connection, so Jellyfin picks up changes on its own library scan | No connection |
-| Sonarr, Radarr | Folders only: no API connection. The duplicate ranking borrows their quality terms, and Organise gives loose films their own folder | No connection |
+| Sonarr, Radarr | Folders only: no API connection. Shows their [recycle bins](#radarr-and-sonarr-recycle-bin) on the Junk page. The duplicate ranking borrows their quality terms, and Organise gives loose films their own folder | No connection |
 
 **Check this before you clean, especially with Jellyfin.** `.nfo` files count as junk by default. If Jellyfin, Sonarr or Radarr writes metadata you want to keep in `.nfo` files, remove `.nfo` from the junk types in Settings first. Images also count as junk unless their name is a common poster or fanart name or matches the video's name, so some artwork (for example `landscape` or `clearlogo`, or Jellyfin trickplay images saved next to the media) is listed too. Add such names to "Never touch names containing".
 
@@ -58,12 +58,28 @@ Subtitles and videos of 50 MB or more are never junk.
 ## Can I get a file back?
 
 - A scan changes nothing.
-- Cleaning renames files into `_junk` on the same disk. Only **Delete for good** erases, after you type `DELETE`, or the optional "delete from Junk after N days" (off by default).
+- Cleaning renames files into `_junk` on the same disk. Only **Delete for good** erases, after you type `DELETE`, or the optional "delete from Junk after N days" (off by default; checked once a day, also when the schedule is off).
 - A scheduled run stops if it would move more files than your limit (2000 by default).
 - It only acts on files listed by a fresh scan, and no path can leave the library.
 - `READ_ONLY=1` refuses every change. Good for a first look.
 
 It is young software. Keep a backup or snapshots of anything you cannot replace.
+
+## Radarr and Sonarr recycle bin
+
+Radarr and Sonarr can keep what they delete or replace (an upgrade, for example) instead of erasing it. The Junk page then lists those files, with Restore and Delete for good. In each app: **Settings > Media Management** (show advanced) **> File Management**:
+
+| Setting | Radarr | Sonarr |
+|---|---|---|
+| Recycling Bin | `<data>/_recycle/radarr` | `<data>/_recycle/sonarr` |
+| Recycling Bin Cleanup | `7` (days) | `7` (days) |
+
+`<data>` is the folder that is `/data` in the cleaner, written as **that app** sees it. The bin must be that same folder on disk, the cleaner's user must be able to write there, and it should be on the same disk as your libraries.
+
+- Restore puts a file back in `TV_DIR` or `MOVIES_DIR`, in the same film or series folder. This assumes your film and series folders sit directly in those folders. Radarr and Sonarr notice it on their next library scan.
+- If the app binned two files of the same name, the later one is renamed (`Film_2.mkv`) and is restored under that name.
+- The apps erase old files themselves; the cleaner's "delete from Junk after N days" never touches their bins.
+- Files deleted from inside Plex do not go to a bin.
 
 ## Which duplicate copy should I keep?
 
