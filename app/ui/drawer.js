@@ -93,8 +93,8 @@ function renderDrawer(){
  if(!list.length)return closeDrawer();   // the title is gone (moved, kept, or searched away)
  const ae=document.activeElement, fk=ae&&d.contains(ae)?ae.dataset.fk:null, scroll=dFor===openGroup?(d.querySelector('.body')?.scrollTop||0):0, tv=libOf(list[0])==='tv';
  if(dFor!==openGroup){dFor=openGroup; dSeas=new Map()} dRad=0;
- d.style.setProperty('--h',hue(openGroup));
- const a=artFor(list[0]), title=(a&&a.title)||openGroup; d.setAttribute('aria-label',title); d.tabIndex=-1;
+ d.style.setProperty('--h',hue(gname(openGroup)));
+ const a=artFor(list[0]), title=(a&&a.title)||gname(openGroup); d.setAttribute('aria-label',title); d.tabIndex=-1;
  const nav=(cls,label,ico,to)=>{const b=h('button',{className:'ibtn '+cls,ariaLabel:label,disabled:!to,onclick:()=>{openGroup=to; renderDrawer()}}); b.innerHTML=dsvg(ico); return dKey(b,cls)};
  const close=h('button',{className:'ibtn close',ariaLabel:'Close',onclick:closeDrawer}); close.innerHTML=dsvg('x'); close.append('Close');   // aria-label for readers; the text node keeps the button findable as text 'Close' (1.1.1 tests), pushed out of sight and clipped by css   // the name is real text (collapsed by css), so the button reads Close to everything, 1.1.1 tests included
  const tile=h('span',{className:'tile'}); if(a&&a.poster)tile.append(h('img',{src:a.poster,alt:''})); else tile.append(h('span',{className:'art',textContent:title,ariaHidden:'true'}));

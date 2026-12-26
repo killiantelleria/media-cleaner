@@ -1,10 +1,11 @@
 /* filters.js: what is in view (tab, search, Show, sort) and the Filters popover + sort menu at the right of the page head (MCUX3-6, spec FR-11). viewGroups() is the one list the grid, the strip, the bar, the keys and the drawer walk. */
 const inTab=()=>files.filter(f=>tab==='junk'?f.junked:(!f.junked&&f.lib===tab));
 const shown=()=>inTab().filter(f=>(f.group+' '+f.name).toLowerCase().includes(q));   // the search only: a title's files in the drawer
-const groupsOf=list=>list.reduce((m,f)=>m.set(f.group,[...(m.get(f.group)||[]),f]),new Map());
+const gkey=f=>f.junked?f.group+'\n'+f.lib:f.group, gname=k=>k.split('\n')[0];   // Junk holds both libraries: a film and a series can share a title
+const groupsOf=list=>list.reduce((m,f)=>m.set(gkey(f),[...(m.get(gkey(f))||[]),f]),new Map());
 const SORTS=[['safe','Safe junk first'],['size','Largest first'],['name','Name A to Z']], SHOWS=[['all','All'],['safe','Safe junk'],['risky','Needs your choice']];
 let fShow='all', fSort='safe', fTab=tab;   // kept for the visit: the sort stays across TV shows and Movies, Show starts at All on every page
-const coll=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'}), byName=(a,b)=>coll.compare(a[0],b[0])||(a[0]<b[0]?-1:a[0]>b[0]?1:0);
+const coll=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'}), byName=(a,b)=>coll.compare(gname(a[0]),gname(b[0]))||(a[0]<b[0]?-1:a[0]>b[0]?1:0);
 function viewGroups(){   // the titles in view, in on-screen order: [[name, files], ...]
  if(tab!==fTab){fTab=tab; fShow='all'}
  let g=[...groupsOf(shown())]; if(tab!=='tv'&&tab!=='movies')return g.sort(byName);   // Junk: by name until its own page sorts it

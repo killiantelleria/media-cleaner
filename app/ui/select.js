@@ -25,7 +25,7 @@ function renderBar(){   // the sticky bar: hidden when nothing is picked; librar
  if(!s.length){bar.style.display='none'; return}
  bar.style.display=''; if(!bu||bu.jk!==jk||bar.firstChild!==bu.row1)bu=buildBar(bar,jk);
  const risky=s.filter(f=>!safeHere(f)).length, ok=viewGroups().filter(([,l])=>SEL.stateOf(l)!=='review'), all=ok.length>0&&ok.every(([,l])=>SEL.stateOf(l)==='ticked'), F=nf(s.length,'file'), hid=hiddenOf(s).length;
- bu.sum.textContent=new Set(s.map(f=>f.group)).size+' selected'; bu.det.textContent=F+' · '+sz(total(s))+(jk?'':risky?', including '+risky+' you chose':' safe junk')+(hid?', '+nf(hid,'file')+' hidden by your search or filter':'');
+ bu.sum.textContent=new Set(s.map(gkey)).size+' selected'; bu.det.textContent=F+' · '+sz(total(s))+(jk?'':risky?', including '+risky+' you chose':' safe junk')+(hid?', '+nf(hid,'file')+' hidden by your search or filter':'');
  bu.selAll.textContent=all?'All '+ok.length+' selected':'Select all '+ok.length; bu.selAll.classList.toggle('done',all); bu.selAll.disabled=!ok.length;
  bu.main.textContent=jk?'Restore '+F:'Move '+F+' to Junk'; if(jk){bu.del.textContent='Delete all junk ('+nf(inTab().length,'file')+')...'; bu.delsel.textContent='Delete '+F+' for good...'}   // Delete acts on ALL of Junk, so it shows the whole-Junk count
  bar.querySelectorAll('button').forEach(x=>{x.disabled=x===bu.selAll?!ok.length:false})   // send() disables the bar while it works

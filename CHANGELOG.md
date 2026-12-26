@@ -10,7 +10,7 @@ All notable changes to this project are listed here, in the style of [Keep a Cha
 
 ### Changed
 - "Delete from Junk after N days" now runs once a day, also when the scheduled clean is off (before, it ran only during a clean). It is still off by default. **If you had set it with the schedule off, old files in Junk are now deleted when the new version starts.** It covers only the files the cleaner moved; Radarr and Sonarr empty their own bins.
-- "Delete all junk" includes the two recycle bins, and a file that cannot be deleted is now reported.
+- "Delete all junk" includes the two recycle bins and erases exactly the files the page listed, so one that arrives in a bin while the page is open is kept. A page left open from an older version is asked to reload. A file that cannot be deleted is now reported.
 
 ## [1.3.0] - 2026-12-21
 

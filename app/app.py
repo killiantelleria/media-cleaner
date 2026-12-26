@@ -373,11 +373,15 @@ def daily_purge(done):
     'done' is the day of the last look; returns today."""
     today = datetime.date.today()
     if done != today:
-        days = settings()["purgeDays"]
-        if days and not READ_ONLY:
-            with LOCK:
-                delete_junk(days)
-    return today
+        done = today  # recorded first: a failure waits for tomorrow, and never holds up the scheduled clean
+        try:
+            days = settings()["purgeDays"]
+            if days and not READ_ONLY:
+                with LOCK:
+                    delete_junk(days)
+        except Exception:
+            log.exception("daily purge problem")
+    return done
 
 
 def scheduler():
@@ -1370,8 +1374,22 @@ def restore(paths):
             source, target = inside(held, inner), inside(home, inner)
             if os.path.exists(target):
                 raise OSError("a file with that name is already there")
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            os.rename(source, target)
+            if not os.path.exists(source):
+                raise OSError("it is not there any more")
+            made, folder = [], os.path.dirname(target)
+            while not os.path.isdir(folder):  # the folders this restore creates, deepest first
+                made.append(folder)
+                folder = os.path.dirname(folder)
+            try:
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                os.rename(source, target)
+            except OSError:
+                for folder in made:
+                    try:
+                        os.rmdir(folder)
+                    except OSError:
+                        pass
+                raise
             done += 1
             prune(os.path.dirname(source), os.path.realpath(held))
         except (OSError, ValueError) as e:
@@ -1928,8 +1946,11 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 return self.reply(200, json.dumps(restore(body.get("paths", []))))
         if self.path == "/api/delete":
+            paths = body.get("paths") if isinstance(body, dict) else None
+            if not isinstance(paths, list):  # never "everything" by default: a bin can fill while the page is open
+                return self.reply(200, json.dumps({"done": 0, "errors": ["reload the page and try again"]}))
             with LOCK:
-                return self.reply(200, json.dumps(delete_junk(paths=(body.get("paths") or []) if "paths" in body else None)))
+                return self.reply(200, json.dumps(delete_junk(paths=paths)))
         self.reply(404, "not found", "text/plain")
 
 
