@@ -819,7 +819,7 @@ def raw(data):   # the bytes go to the server as they are: (everything it answer
         got += chunk
     s.close(); return got, True
 def answers(data):
-    got, closed = raw(data); return [int(x) for x in re.findall(rb"HTTP/1\.1 (\d{3}) ", got)], closed
+    got, closed = raw(data); return [int(x) for x in re.findall(rb"HTTP/1\.[01] (\d{3}) ", got)], closed
 def req(line, *headers, body=b""): return ("\r\n".join([line + " HTTP/1.1", "Host: 127.0.0.1", *headers]) + "\r\n\r\n").encode("latin-1") + body
 for mode in ("password", "gate"):
     unlock(); app.SESSIONS.clear()
