@@ -13,6 +13,9 @@ All notable changes to this project are listed here, in the style of [Keep a Cha
 - With Plex connected, shows of every kept language get that language as their Plex audio preference, not only Spanish ones.
 - Preview and Run now remember the tracks they read (`audio-tracks.json` in the settings folder), for the Languages page. Preview still changes no file.
 
+### Security
+- Each HTTP connection is closed after one request, so a second request cannot be slipped in behind a sign-in gate.
+
 ### Upgrading
 The Languages page is empty until the next Preview or Run now, which reads each file once more.
 
