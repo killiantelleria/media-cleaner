@@ -44,6 +44,19 @@ def t_audio_stops_with_the_page(b):   # a running job is not polled from another
     goto(p, "Junk"); p.wait_for_timeout(2600); n = len([g for g in S["gets"] if g == "/api/audio"]); p.wait_for_timeout(2600)
     assert len([g for g in S["gets"] if g == "/api/audio"]) == n and not p.errors
 
+def t_audio_stop(b):
+    p = open_page(b, 1280); settings(p, "Audio language"); p.wait_for_selector("#content button:text-is('Preview'):not([disabled])")
+    stop = p.locator("#content button:text-is('Stop')"); assert stop.is_disabled(), "nothing to stop"
+    S["audio"]["job"] = job("running", "run", done=1, total=9); p.click(TABBAR + ":text-is('Audio language')"); p.wait_for_selector("#content button:text-is('Stop'):not([disabled])")
+    S["afterStop"] = [{**job("running", "run", done=1, total=9), "stopping": True}, job("stopped", "run", done=2, total=9, changed=2)]
+    stop.click(); p.wait_for_selector("#content:has-text('Stopping after the current file')"); assert stop.is_disabled() and posted("/api/audio-stop") == [{}]
+    p.wait_for_selector("#content:has-text('Stopped: 2 changed, 2 of 9 files looked at')", timeout=8000); assert stop.is_disabled()
+
+def t_audio_interrupted(b):   # a kill in the middle of an edit is reported in the list
+    p = open_page(b, 1280); S["audio"]["history"] = [row("Casa", "S01E02", error="the cleaner was stopped while this file was being edited")]
+    settings(p, "Audio language"); p.wait_for_selector("#content:has-text('was being edited')")
+    t = p.locator("#content .opt:has-text('Casa, S01E02')").inner_text(); assert "failed" in t and "→" not in t, t
+
 def t_audio_refused_and_readonly(b):
     p = open_page(b, 1280, audioError="mkvpropedit is not installed in this container"); settings(p, "Audio language"); p.wait_for_selector("#content button:text-is('Preview'):not([disabled])")
     p.click("#content button:text-is('Preview')"); assert "mkvpropedit is not installed" in toast(p)

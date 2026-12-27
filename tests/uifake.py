@@ -97,6 +97,7 @@ class Fake(BaseHTTPRequestHandler):
             S["failedCount"] = len(S["failed"])
             return self.send(json.dumps({"done": 1, "stillFailed": len(S["failed"]), "errors": []}))
         if self.path == "/api/settings": S["settings"] = body
+        if self.path == "/api/audio-stop": S["audioNext"] = list(S.get("afterStop", []))
         if self.path in ("/api/sonarr-test", "/api/radarr-test"): return self.send(json.dumps({"done": 1, "version": "4.0.1", "errors": []}))
         if self.path in ("/api/audio-preview", "/api/audio-run") and S.get("audioError"): return self.send(json.dumps({"done": 0, "errors": [S["audioError"]]}))
         if self.path == "/api/secrets" and S.get("secretsError"): return self.send(json.dumps({"done": 0, "errors": [S["secretsError"]]}))

@@ -13,13 +13,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 CALLS = []                # every tool call: (tool, file it worked on)
 BREAK = {}                # "ffmpeg" / "mkvpropedit": "exit" (fails), "lose" (drops a track), "short" (cuts the film)
 DURING = []               # callables run while ffmpeg "works"
+PROBED, EDITING = [], []  # callables run once: after the first look at a file, and while mkvpropedit edits
+FFMPEG = []               # every ffmpeg command line
+FREE = [10**15]           # what the disk says is free
 
 def a(lang, default=False, title="", **flags):
     return {"codec_type": "audio", "tags": {"language": lang, **({"title": title} if title else {})}, "disposition": {"default": int(default), **{k: 1 for k in flags}}}
 
-def mk(rel, *audio, old=True, duration=100.0):
+def mk(rel, *audio, old=True, duration=100.0, dv=False):
     p = os.path.join(d, rel); os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, "w", encoding="utf-8") as f: json.dump({"duration": duration, "streams": [{"codec_type": "video", "disposition": {"default": 1}}] + list(audio)}, f)
+    with open(p, "w", encoding="utf-8") as f: json.dump({**({"dv": True} if dv else {}), "duration": duration, "streams": [{"codec_type": "video", "disposition": {"default": 1}}] + list(audio)}, f)
     if old: os.utime(p, (time.time() - 3600,) * 2)
     return p
 
@@ -41,6 +44,7 @@ def fake_run(cmd, **kw):
             with open(path, encoding="utf-8") as f: doc = json.load(f)
         except ValueError:
             return done(1, "", "Invalid data found when processing input")
+        while PROBED: PROBED.pop(0)()
         return done(0, json.dumps({"streams": [dict(s, index=i) for i, s in enumerate(doc["streams"])], "format": {"duration": str(doc["duration"])}}))
     how = BREAK.get(tool)
     if tool == "mkvpropedit":
@@ -48,6 +52,7 @@ def fake_run(cmd, **kw):
         if how == "exit": return done(2, "Error: the file is not a Matroska file", "")
         with open(path, encoding="utf-8") as f: doc = json.load(f)
         audio = [s for s in doc["streams"] if s["codec_type"] == "audio"]
+        while EDITING: EDITING.pop(0)()
         for i, word in enumerate(cmd):
             if word == "--edit": audio[int(cmd[i + 1].split(":a")[1]) - 1]["disposition"]["default"] = int(cmd[i + 3].split("=")[1])
         if how in ("lose", "short"):
@@ -57,7 +62,7 @@ def fake_run(cmd, **kw):
         with open(path, "w", encoding="utf-8") as f: json.dump(doc, f)
         return done()
     if tool == "ffmpeg":
-        src, out = cmd[cmd.index("-i") + 1], cmd[-1]; CALLS.append((tool, os.path.basename(src)))
+        src, out = cmd[cmd.index("-i") + 1], cmd[-1]; CALLS.append((tool, os.path.basename(src))); FFMPEG.append(cmd)
         assert os.path.basename(out).startswith(".") and os.path.dirname(out) == os.path.dirname(src), "a hidden temp file beside the film"
         assert cmd[cmd.index("-c") + 1] == "copy" and cmd[cmd.index("-map") + 1] == "0", "streams are copied, never re-encoded or dropped"
         with open(src, encoding="utf-8") as f: doc = json.load(f)
@@ -68,6 +73,8 @@ def fake_run(cmd, **kw):
                 audio[int(word.rsplit(":", 1)[1])]["disposition"]["default"] = int(cmd[i + 1] == "+default")
         if how == "lose": doc["streams"].pop()
         if how == "short": doc["duration"] -= 30
+        if how == "nodv": doc.pop("dv", None)
+        if how == "retag": doc["streams"][0]["codec_tag_string"] = "hev1"
         with open(out, "w", encoding="utf-8") as f: json.dump(doc, f)
         for fn in DURING: fn()
         return done(1, "", "Conversion failed!") if how == "exit" else done()
@@ -75,6 +82,10 @@ def fake_run(cmd, **kw):
 
 app.subprocess.run = fake_run
 app.shutil.which = lambda name, *x: "/usr/bin/" + name
+app.shutil.disk_usage = lambda p: type("Usage", (), {"free": FREE[0], "total": 10**15, "used": 0})
+def fake_dv(path):   # the fake films say in their JSON whether they carry a Dolby Vision box
+    with open(path, encoding="utf-8") as f: return [b"dvvC"] if json.load(f).get("dv") else []
+REAL_DV, app.dv_boxes = getattr(app, "dv_boxes", None), fake_dv
 
 # --- fake Sonarr, Radarr, Plex -------------------------------------------------
 SERIES, EPISODES, MOVIES, SHOWS, PUTS, GETS = [], {}, [], [], [], []
@@ -117,7 +128,7 @@ def movie(title, language, name):
 
 def reset():
     del SERIES[:], MOVIES[:], CALLS[:], SHOWS[:], PUTS[:], GETS[:], DURING[:]
-    EPISODES.clear(); BREAK.clear(); app.AUDIO.clear()
+    EPISODES.clear(); BREAK.clear(); app.AUDIO.clear(); del PROBED[:], EDITING[:], FFMPEG[:]; FREE[0] = 10**15
     for folder in ("media", "outside", "cfg"):
         shutil.rmtree(os.path.join(d, folder), ignore_errors=True)
     os.makedirs(os.path.join(d, "media/tv")); os.makedirs(os.path.join(d, "media/movies"))
@@ -291,15 +302,122 @@ assert temps() and not [i for i in app.scan("tv") if "audiodefault" in i["path"]
 state = app.read_json("audio.json", {}); assert state["running"] == "run now" and state["tmp"].endswith(".audiodefault-tmp.mp4"), state
 gate.set(); wait_done(); state = app.read_json("audio.json", {}); assert not state.get("running") and not state.get("tmp"), state
 
-# --- after a restart: the leftover temp file goes and the run goes on, finished files are not redone ------
+# --- the ffmpeg command: mp4 muxer also for .m4v, and the flag that keeps the Dolby Vision box ------------------
+for ext in ("mp4", "m4v"):
+    reset(); series(1, "Home Show", "English", "S01/e." + ext); mk(ENG + "e." + ext, a("spa", True), a("eng")); go()
+    cmd = FFMPEG[-1]; assert cmd[-5:-1] == ["-strict", "unofficial", "-f", "mp4"] and "-movflags" in cmd, cmd
+
+# --- Dolby Vision: the configuration box is read from the file, and a change that loses it is refused -----------
+def box(kind, body): return (8 + len(body)).to_bytes(4, "big") + kind + body
+record = bytes([1, 0, 0x10, 0x35, 0x10]) + bytes(19)
+os.makedirs(os.path.join(d, "outside"), exist_ok=True)
+probe_file = os.path.join(d, "outside/dv.mp4")
+with open(probe_file, "wb") as f: f.write(box(b"ftyp", b"isom") + box(b"mdat", b"dvcC not this one" * 9) + box(b"moov", box(b"trak", box(b"hvc1", box(b"dvvC", record)))))
+assert REAL_DV(probe_file) == [b"dvvC" + record[:5]], REAL_DV(probe_file)
+with open(probe_file, "wb") as f: f.write(box(b"ftyp", b"isom") + box(b"moov", box(b"trak", box(b"avc1", b""))))
+assert REAL_DV(probe_file) == []
+for broken, word in ((None, None), ("nodv", "Dolby Vision"), ("retag", "did not check out")):
+    reset(); series(1, "Home Show", "English", "S01/e.mp4"); p = mk(ENG + "e.mp4", a("spa", True), a("eng"), dv=True); before = raw(ENG + "e.mp4")
+    if broken: BREAK["ffmpeg"] = broken
+    job = go()
+    if broken: assert job["failed"] == 1 and raw(ENG + "e.mp4") == before and not temps() and word in app.audio_view()["failures"][0]["error"], (broken, job, app.audio_view())
+    else: assert job["changed"] == 1 and media(ENG + "e.mp4")["dv"], job
+
+# --- the copy is flushed to disk before it replaces the film, and its folder after ----------------------------
+reset(); series(1, "Home Show", "English", "S01/e.mp4"); mk(ENG + "e.mp4", a("spa", True), a("eng"))
+order, real = [], (app.os.fsync, app.os.replace, app.sync_folder)
+app.os.fsync = lambda fd: order.append("fsync file") or real[0](fd)
+app.os.replace = lambda s, t: (order.append("replace") if os.path.basename(s).startswith(".audiodefault") else None) or real[1](s, t)
+app.sync_folder = lambda folder: order.append("fsync folder " + os.path.basename(folder))
+job = go(); app.os.fsync, app.os.replace, app.sync_folder = real
+assert job["changed"] == 1 and order == ["fsync file", "replace", "fsync folder S01"], order
+
+# --- no copy without room for it: the file plus 50 GB ---------------------------------------------------------
+for ext, linked in (("mp4", False), ("mkv", True)):
+    reset(); series(1, "Home Show", "English", "S01/e." + ext); mk(ENG + "e." + ext, a("spa", True), a("eng")); before = raw(ENG + "e." + ext)
+    if linked: os.makedirs(os.path.join(d, "outside"), exist_ok=True); os.link(os.path.join(d, ENG, "e." + ext), os.path.join(d, "outside/seed"))
+    FREE[0] = app.AUDIO_SPARE + len(before) - 1; job = go()
+    error = app.audio_view()["failures"][0]["error"]
+    assert app.AUDIO_SPARE == 50 * 10**9 and job["failed"] == 1 and "free" in error and "50 GB" in error, (job, error)
+    assert raw(ENG + "e." + ext) == before and not temps() and not [c for c in CALLS if c[0] != "ffprobe"], CALLS
+    FREE[0] = app.AUDIO_SPARE + len(before); assert go()["changed"] == 1
+reset(); series(1, "Home Show", "English", "S01/e.mkv"); mk(ENG + "e.mkv", a("spa", True), a("eng")); FREE[0] = 0
+assert go()["changed"] == 1, "an MKV edited in place makes no copy"
+FREE[0] = 10**15
+
+# --- an in-place edit looks at the file again just before: anything that moved since it was read stops it -------
+def grow(p):
+    with open(p, "a") as f: f.write(" ")
+    os.utime(p, (time.time() - 3600,) * 2)
+for how, change in (("linked", lambda p: os.link(p, os.path.join(d, "outside/seed"))), ("size", grow), ("time", lambda p: os.utime(p, (time.time() - 7200,) * 2))):
+    reset(); series(1, "Home Show", "English", "S01/e.mkv"); p = mk(ENG + "e.mkv", a("spa", True), a("eng")); os.makedirs(os.path.join(d, "outside"), exist_ok=True)
+    PROBED.append(lambda: change(p)); job = go()
+    assert job["failed"] == 1 and defaults(ENG + "e.mkv") == [1, 0] and not [c for c in CALLS if c[0] == "mkvpropedit"], (how, job, CALLS)
+    assert "changed" in app.audio_view()["failures"][0]["error"], how
+
+# --- the owner of a replaced file stays ------------------------------------------------------------------------
+had_chown = hasattr(app.os, "chown"); real_chown = getattr(app.os, "chown", None); real_readable = app.world_readable
+for can, readable, changes in ((True, False, True), (False, True, True), (False, False, False)):
+    reset(); series(1, "Home Show", "English", "S01/e.mp4"); p = mk(ENG + "e.mp4", a("spa", True), a("eng")); before = raw(ENG + "e.mp4"); owned = []
+    def chown(path, uid, gid, can=can):
+        owned.append((os.path.basename(path), uid, gid))
+        if not can: raise PermissionError("Operation not permitted")
+    app.os.chown, app.world_readable = chown, lambda path, readable=readable: readable
+    was = os.stat(p); job = go()
+    assert owned == [(".audiodefault-tmp.mp4", was.st_uid, was.st_gid)], owned
+    assert (job["changed"] == 1) is changes and not temps(), (can, readable, job)
+    if not changes: assert raw(ENG + "e.mp4") == before and "owner" in app.audio_view()["failures"][0]["error"]
+app.world_readable = real_readable
+if had_chown: app.os.chown = real_chown
+else: del app.os.chown
+
+# --- a run can be stopped: looked at before each file ----------------------------------------------------------
+def held(how="run now", on=None):
+    """Three films; the first copy waits until the returned event is set."""
+    reset(); series(1, "Home Show", "English", "S01/a.mp4", "S01/b.mp4", "S01/c.mp4")
+    for n in "abc": mk(ENG + n + ".mp4", a("spa", True), a("eng"))
+    if on is not None: app.write_json("settings.json", app.clean_settings({"audioDefault": on}))
+    gate = threading.Event(); DURING.append(lambda: gate.wait(10))
+    assert app.start_audio("run", how)["done"] == 1
+    for _ in range(1000):
+        if any(c[0] == "ffmpeg" for c in CALLS): break
+        time.sleep(0.01)
+    return gate
+reset(); assert app.stop_audio() == {"done": 0, "errors": ["nothing is running"]}
+gate = held(); app.write_json("audio.json", {**app.read_json("audio.json", {}), "failures": {"media/tv/Home Show/S01/c.mp4": {"file": "c.mp4", "error": "old"}}})
+assert app.stop_audio() == {"done": 1, "errors": []} and app.audio_view()["job"]["stopping"] is True
+gate.set(); job = wait_done()
+assert job["status"] == "stopped" and job["changed"] == 1 and job["done"] == 1 and job["total"] == 3, job
+assert defaults(ENG + "a.mp4") == [0, 1] and defaults(ENG + "b.mp4") == [1, 0] and defaults(ENG + "c.mp4") == [1, 0] and not temps()
+assert not app.read_json("audio.json", {}).get("running"), "a stopped run is not picked up again"
+assert go()["changed"] == 2, "the next run does the rest"
+# switching the setting off stops a scheduled run, not one started by hand
+gate = held("schedule", on=True); app.write_json("settings.json", app.clean_settings({"audioDefault": False})); gate.set(); job = wait_done()
+assert job["status"] == "stopped" and job["done"] == 1, job
+gate = held("run now", on=True); app.write_json("settings.json", app.clean_settings({"audioDefault": False})); gate.set(); assert wait_done()["changed"] == 3
+
+# --- after a restart: a run started by hand is not picked up, only its temp file goes ---------------------------
 reset(); series(1, "Home Show", "English", "S01/a.mkv", "S01/b.mkv"); mk(ENG + "a.mkv", a("spa", True), a("eng")); go(); mk(ENG + "b.mkv", a("spa", True), a("eng"))
 left = mk(ENG + ".audiodefault-tmp.mkv", a("eng", True)); state = app.read_json("audio.json", {}); state.update(running="run now", tmp="media/tv/Home Show/S01/.audiodefault-tmp.mkv"); app.write_json("audio.json", state)
-del CALLS[:]; app.AUDIO.clear(); app.resume_audio(); job = wait_done()
-assert not os.path.exists(left) and job["changed"] == 1 and {c[1] for c in CALLS} == {"b.mkv"}, (job, CALLS)
+del CALLS[:]; app.AUDIO.clear(); app.resume_audio()
+assert not os.path.exists(left) and not app.AUDIO and not CALLS and not app.read_json("audio.json", {}).get("running"), app.AUDIO
+# a scheduled run goes on, and finished files are not read again
+app.write_json("settings.json", app.clean_settings({"audioDefault": True})); app.write_json("audio.json", {**app.read_json("audio.json", {}), "running": "schedule"})
+app.resume_audio(); job = wait_done(); assert job["how"] == "schedule" and job["changed"] == 1 and {c[1] for c in CALLS} == {"b.mkv"}, (job, CALLS)
 app.AUDIO.clear(); del CALLS[:]; app.resume_audio(); assert not app.AUDIO and not CALLS, "nothing was interrupted: nothing starts"
-app.write_json("audio.json", {"running": "schedule"}); app.resume_audio(); assert not app.AUDIO, "a scheduled run is not resumed once switched off"
+app.write_json("settings.json", app.clean_settings({})); app.write_json("audio.json", {"running": "schedule"}); app.resume_audio(); assert not app.AUDIO, "a scheduled run is not resumed once switched off"
 # a leftover path that is not one of our temp files is never removed
 keep = mk("outside/keep.mkv", a("eng")); app.write_json("audio.json", {"tmp": "outside/keep.mkv"}); app.resume_audio(); assert os.path.exists(keep)
+
+# --- an edit in place is written down first, so a kill in the middle is reported after the restart --------------
+reset(); series(1, "Home Show", "English", "S01/e.mkv"); mk(ENG + "e.mkv", a("spa", True), a("eng")); snapshot = []
+EDITING.append(lambda: snapshot.append(app.read_json("audio.json", {}))); go()
+assert snapshot[0]["editing"]["path"] == "media/tv/Home Show/S01/e.mkv" and snapshot[0]["editing"]["title"] == "Home Show", snapshot
+assert not app.read_json("audio.json", {}).get("editing"), "cleared once the edit is done"
+app.write_json("audio.json", snapshot[0]); app.write_json("audio-seen.json", {"media/tv/Home Show/S01/e.mkv": "old"}); app.AUDIO.clear(); app.resume_audio()
+first = app.audio_view()["history"][0]
+assert first["file"] == "e.mkv" and first["title"] == "Home Show" and "stopped while this file was being edited" in first["error"], first
+assert "media/tv/Home Show/S01/e.mkv" not in app.read_json("audio-seen.json", {}) and not app.read_json("audio.json", {}).get("editing"), "read again next time"
 
 # --- the scheduled clean runs it as one more step, only when switched on --------------------------------
 class Stop(BaseException): pass
@@ -343,6 +461,8 @@ wait_done(); assert call("audio")[1]["job"]["items"] and defaults(ENG + "e.mkv")
 app.READ_ONLY = False
 assert call("audio-run", {})[1] == {"done": 1, "errors": []}; wait_done(); v = call("audio")[1]
 assert v["job"]["status"] == "done" and v["job"]["changed"] == 1 and v["history"][0]["file"] == "e.mkv" and defaults(ENG + "e.mkv") == [0, 1], v
+assert call("audio-stop", {})[1] == {"done": 0, "errors": ["nothing is running"]} and call("audio-stop", {}, user=None)[0] == 401 and call("audio-stop", {}, csrf=False)[0] == 403
+app.READ_ONLY = True; assert call("audio-stop", {})[1] == {"done": 0, "errors": ["nothing is running"]}, "a preview can be stopped in read-only mode"; app.READ_ONLY = False
 for which in ("sonarr", "radarr"):
     r = call(which + "-test", {})[1]; assert r["done"] == 1 and r["version"] == "4.0.1", r
     r = call(which + "-test", {which + "Url": BASE, which + "Key": "wrong"})[1]; assert r["done"] == 0 and "401" in r["errors"][0] and "wrong" not in r["errors"][0], r
