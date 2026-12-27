@@ -25,8 +25,11 @@ def ago(zone=True, **kw):   # Seerr's createdAt is UTC; the contract sends the f
     t = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(**kw)); return t.strftime("%Y-%m-%dT%H:%M:%S.000Z") if zone else t.strftime("%Y-%m-%dT%H:%M")
 def audio(**kw):   # GET /api/audio
     return {**{"on": False, "connected": {"sonarr": True, "radarr": True}, "readOnly": False, "next": "", "job": {"status": "idle"}, "history": [], "failures": []}, **kw}
+def downloads(**kw):   # GET /api/downloads
+    return {**{"connected": {"qbit": True, "sonarr": True, "radarr": True}, "auto": False, "readOnly": False, "running": False, "checked": ago(minutes=2), "error": "",
+               "summary": {"ok": True}, "items": [], "log": []}, **kw}
 def fresh():
-    return {"audio": audio(), "audioNext": [], "arr": True, "next": "", "plex": True, "seerr": True, "failedCount": 2, "mode": "failed", "readOnly": False, "calls": [], "gets": [],
+    return {"downloads": downloads(), "audio": audio(), "audioNext": [], "arr": True, "next": "", "plex": True, "seerr": True, "failedCount": 2, "mode": "failed", "readOnly": False, "calls": [], "gets": [],
             "version": {"number": "1.1.0", "build": "3f9c2a1", "deployed": "2026-12-20 09:14"},
             "failed": [{"id": 57, "title": "Ray Gunn", "year": "2026", "type": "movie", "requestedBy": "killiantelleria", "created": ago(hours=3)},
                        {"id": 58, "title": "Orbit Crew", "year": "2024", "type": "tv", "requestedBy": "ana", "created": ago(days=2)}],
@@ -37,7 +40,9 @@ def fresh():
             "settings": {"low": {"junk": True, "image": True, "sample": True, "folder": True, "extra": False, "other": False}, "extensions": [".nfo", ".txt"], "keep": [],
                          "schedule": {"on": False, "every": "weekly", "day": 6, "time": "05:00"}, "purgeDays": 0, "limit": 2000, "plexTrash": True, "plexAuto": True,
                          "seerrRetry": {"on": True, "time": "08:00"}, "dupGood": [720, 1080], "dupSource": True, "dupHevc": True, "dupSize": "smaller",
-                         "audioDefault": False, "audioPreferred": "eng", "audioKeep": ["spa"]}}
+                         "audioDefault": False, "audioPreferred": "eng", "audioKeep": ["spa"],
+                         "dlAuto": False, "dlEvery": 10, "dlPrivate": False, "dlRules": {"stalled": {"on": True, "strikes": 3, "hours": 24}, "metadata": {"on": True, "strikes": 3, "hours": 24},
+                         "failed": {"on": True, "strikes": 3, "hours": 24}, "slow": {"on": False, "strikes": 3, "kbps": 100}, "seeding": {"on": False}}}}
 S = fresh()
 def tv_file(p, g, size, cat): return {"path": p, "group": g, "year": "", "folder": "S01", "name": "S01/" + p.split("/")[-1], "size": size, "cat": cat}
 
@@ -74,6 +79,7 @@ class Fake(BaseHTTPRequestHandler):
         if p == "/api/audio":
             if S["audioNext"]: S["audio"]["job"] = S["audioNext"].pop(0)   # one step of a running job per look
             return self.send(json.dumps(S["audio"]))
+        if p == "/api/downloads": return self.send(json.dumps(S["downloads"]))
         if p == "/api/languages":   # as app.py languages_view: a page of what the last scan read
             get = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query)); rows = S.get("langRows", [])
             shown = [r for r in rows if (get.get("view") == "all" or r["fix"]) and get.get("q", "").lower() in (r["title"] + " " + r["detail"]).lower()]
@@ -104,6 +110,9 @@ class Fake(BaseHTTPRequestHandler):
             S["failedCount"] = len(S["failed"])
             return self.send(json.dumps({"done": 1, "stillFailed": len(S["failed"]), "errors": []}))
         if self.path == "/api/settings": S["settings"] = body
+        if self.path == "/api/ignore" and body.get("lib") == "downloads": return self.send(json.dumps({"done": len(body["paths"]), "errors": [], "keys": ["qbit:" + i for i in body["paths"]]}))
+        if self.path == "/api/downloads-act" and S.get("actError"): return self.send(json.dumps({"done": 0, "errors": [S["actError"]]}))
+        if self.path == "/api/qbit-test": return self.send(json.dumps({"done": 1, "errors": [], "version": "v5.0.0", "torrents": 3}))
         if self.path == "/api/audio-stop": S["audioNext"] = list(S.get("afterStop", []))
         if self.path in ("/api/sonarr-test", "/api/radarr-test"): return self.send(json.dumps({"done": 1, "version": "4.0.1", "errors": []}))
         if self.path in ("/api/audio-preview", "/api/audio-run") and S.get("audioError"): return self.send(json.dumps({"done": 0, "errors": [S["audioError"]]}))
@@ -117,8 +126,8 @@ class Fake(BaseHTTPRequestHandler):
         self.send(json.dumps({"done": 1, "errors": []}))
 
 def posted(path): return [b for p, b in S["calls"] if p == path]
-LABELS = ["TV shows", "Movies", "Junk", "Organise", "Languages", "Requests", "Settings"]
-TABS = ["Cleaning", "Duplicates", "Audio language", "Connections", "Seerr retry", "Logs", "About"]
+LABELS = ["TV shows", "Movies", "Junk", "Organise", "Languages", "Downloads", "Requests", "Settings"]
+TABS = ["Cleaning", "Duplicates", "Audio language", "Downloads", "Connections", "Seerr retry", "Logs", "About"]
 TABBAR = ".tabs [role=tab]"
 
 def open_page(browser, width, tz=None, hash="", **state):
