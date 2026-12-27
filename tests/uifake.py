@@ -23,8 +23,10 @@ KNAS_JS = "window.KNAS={patchFetch(){},init(){return Promise.resolve()},whenSign
 
 def ago(zone=True, **kw):   # Seerr's createdAt is UTC; the contract sends the full ISO string with the Z
     t = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(**kw)); return t.strftime("%Y-%m-%dT%H:%M:%S.000Z") if zone else t.strftime("%Y-%m-%dT%H:%M")
+def audio(**kw):   # GET /api/audio
+    return {**{"on": False, "connected": {"sonarr": True, "radarr": True}, "readOnly": False, "next": "", "job": {"status": "idle"}, "history": [], "failures": []}, **kw}
 def fresh():
-    return {"plex": True, "seerr": True, "failedCount": 2, "mode": "failed", "readOnly": False, "calls": [], "gets": [],
+    return {"audio": audio(), "audioNext": [], "arr": True, "next": "", "plex": True, "seerr": True, "failedCount": 2, "mode": "failed", "readOnly": False, "calls": [], "gets": [],
             "version": {"number": "1.1.0", "build": "3f9c2a1", "deployed": "2026-12-20 09:14"},
             "failed": [{"id": 57, "title": "Ray Gunn", "year": "2026", "type": "movie", "requestedBy": "killiantelleria", "created": ago(hours=3)},
                        {"id": 58, "title": "Orbit Crew", "year": "2024", "type": "tv", "requestedBy": "ana", "created": ago(days=2)}],
@@ -43,7 +45,8 @@ def all_json():
     tv = [tv_file("media/tv/Show A/S01/readme.txt", "Show A", 10, "junk"), tv_file("media/tv/Show A/S01/x.nfo", "Show A", 10, "junk"), tv_file("media/tv/Show B/S01/ad.png", "Show B", 10, "image")]
     d = {"tv": S.get("tv", tv), "movies": S.get("movies", []), "junk": S.get("junk", []), "disk": {"used": 10**12, "total": 2 * 10**12}, "readOnly": S["readOnly"], "settings": S["settings"], "runs": [],
          "plex": {"set": S["plex"]}, "conn": {"seerrUrl": "http://192.168.1.20:5055" if S["seerr"] else "", "seerrSet": S["seerr"], "seerrKey": FAKE_KEY, "plexToken": FAKE_KEY, "plexUrl": "http://192.168.1.20:32400" if S["plex"] else "", "plexSet": S["plex"]},
-         "seerr": seerr, "ignored": [], "next": ""}
+         "seerr": seerr, "ignored": [], "next": S["next"]}
+    d["conn"].update(sonarrUrl="http://192.168.1.20:8989" if S["arr"] else "", sonarrSet=S["arr"], radarrUrl="http://192.168.1.20:7878" if S["arr"] else "", radarrSet=S["arr"])
     if S["version"] is not None: d["version"] = S["version"]
     return d
 
@@ -66,6 +69,9 @@ class Fake(BaseHTTPRequestHandler):
         if p == "/_knas/kbar.css": return self.send(KBAR, "text/css")
         if p == "/api/all":
             time.sleep(S.get("allDelay", 0)); return self.send(json.dumps(all_json()))
+        if p == "/api/audio":
+            if S["audioNext"]: S["audio"]["job"] = S["audioNext"].pop(0)   # one step of a running job per look
+            return self.send(json.dumps(S["audio"]))
         if p == "/api/log": return self.send("2026-12-19 08:00:00 INFO    start: port 8792\n2026-12-19 08:00:01 INFO    scan: tv 3 files", "text/plain")
         if p == "/api/split":
             items = [{"id": "a", "collection": "Coll", "film": "Alpha (2001)", "files": [{"from": "media/movies/Coll/Alpha.mkv"}], "size": 4 * 10**8, "blocked": ""}] if S.get("split") else []
@@ -91,6 +97,8 @@ class Fake(BaseHTTPRequestHandler):
             S["failedCount"] = len(S["failed"])
             return self.send(json.dumps({"done": 1, "stillFailed": len(S["failed"]), "errors": []}))
         if self.path == "/api/settings": S["settings"] = body
+        if self.path in ("/api/sonarr-test", "/api/radarr-test"): return self.send(json.dumps({"done": 1, "version": "4.0.1", "errors": []}))
+        if self.path in ("/api/audio-preview", "/api/audio-run") and S.get("audioError"): return self.send(json.dumps({"done": 0, "errors": [S["audioError"]]}))
         if self.path == "/api/secrets" and S.get("secretsError"): return self.send(json.dumps({"done": 0, "errors": [S["secretsError"]]}))
         if self.path == "/api/plex-scan": return self.send(json.dumps({"done": 2, "errors": []}))
         if self.path == "/api/plex-test": return self.send(json.dumps({"libraries": 2, "errors": []}))
@@ -99,7 +107,7 @@ class Fake(BaseHTTPRequestHandler):
 
 def posted(path): return [b for p, b in S["calls"] if p == path]
 LABELS = ["TV shows", "Movies", "Junk", "Organise", "Requests", "Settings"]
-TABS = ["Cleaning", "Duplicates", "Connections", "Seerr retry", "Logs", "About"]
+TABS = ["Cleaning", "Duplicates", "Audio language", "Connections", "Seerr retry", "Logs", "About"]
 TABBAR = ".tabs [role=tab]"
 
 def open_page(browser, width, tz=None, hash="", **state):
