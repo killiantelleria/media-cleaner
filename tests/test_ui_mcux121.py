@@ -27,7 +27,7 @@ def t_mcux121_placement(b):   # not a page row: it lives in the header, icon-onl
     t = p.locator("#nav .sidehead span"); assert t.is_visible() and t.inner_text() == "Media Cleaner", "the title sits in the same header row"
     tb = t.bounding_box(); assert tb["x"] + tb["width"] <= x["x"] + 1 and abs((tb["y"] + tb["height"] / 2) - (x["y"] + x["height"] / 2)) <= 3, ("title left, button right, one row", tb, x)
     assert not p.locator("#menuclose").is_visible(), "Close menu is a phone control"
-    assert visible_buttons(p) == ["collapse", "tv", "movies", "junk", "organise", "languages", "requests", "settings"], visible_buttons(p)   # Tab order: header button first, then the pages
+    assert visible_buttons(p) == ["collapse", "tv", "movies", "junk", "organise", "languages", "downloads", "requests", "settings"], visible_buttons(p)   # Tab order: header button first, then the pages
     assert nav_labels(p) == LABELS and not p.errors, (nav_labels(p), p.errors)
     assert "50 % used" in p.inner_text("#nav .mfoot") and p.locator("#nav small.badge").inner_text() == "2", "rows, badge, disk meter and version are as before"
 
@@ -63,7 +63,7 @@ def t_mcux121_phone(b):   # phone: the collapse button is hidden (the Close butt
     p = open_page(b, 390, **FIX); p.click("#menubtn"); p.wait_for_timeout(300)
     assert not p.locator(BTN).is_visible() and p.get_by_role("button", name="Collapse menu").count() == 0, "no collapse button on a phone"
     assert p.locator("#menuclose").is_visible() and p.locator("#nav .sidehead span").is_visible() and p.locator("#nav .sidehead span").inner_text() == "Media Cleaner"
-    assert visible_buttons(p) == ["close", "tv", "movies", "junk", "organise", "languages", "requests", "settings"], visible_buttons(p)
+    assert visible_buttons(p) == ["close", "tv", "movies", "junk", "organise", "languages", "downloads", "requests", "settings"], visible_buttons(p)
     p.focus("#nav .nav:has-text('Settings')"); p.keyboard.press("Tab"); assert active(p) == "menuclose", ("wraps to Close menu, not to the hidden collapse button", active(p))
     p.keyboard.press("Shift+Tab"); assert active(p) == "settings"
     for i in range(14): p.keyboard.press("Tab"); assert p.evaluate("document.getElementById('nav').contains(document.activeElement)") and active(p) != "collapse"

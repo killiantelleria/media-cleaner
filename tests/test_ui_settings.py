@@ -97,4 +97,4 @@ def t_mcux3_10_keep_on_failed_save(b):   # a failed connection save keeps what w
     assert p.input_value(box) == FAKE_KEY and "Unsaved changes" in p.inner_text("#bar"), (p.input_value(box), p.inner_text("#bar"))
 def t_mcux3_10_new_password(b):   # browsers ignore autocomplete=off: password fields say new-password so they do not offer to fill or save
     p = open_page(b, 1280); settings(p, "Connections")
-    assert p.eval_on_selector_all("input[type=password]", "els=>els.map(e=>e.autocomplete)") == ["new-password"] * 4
+    assert p.eval_on_selector_all("input[type=password]", "els=>els.map(e=>e.autocomplete)") == ["new-password"] * 5

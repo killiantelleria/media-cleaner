@@ -2,6 +2,18 @@
 
 All notable changes to this project are listed here, in the style of [Keep a Changelog](https://keepachangelog.com).
 
+## [1.7.0] - 2026-12-27
+
+### Added
+- A Downloads page in the main menu: what is stalled, stuck, failed, waiting to import or done seeding in qBittorrent, Sonarr and Radarr, with what automation would do about each. Buttons: Import, Remove and search again, Remove keeping the files, Keep, Resume. See [docs/downloads.md](docs/downloads.md).
+- Keep for downloads, per download or per show or film (future downloads too), rule by rule if wanted. The qBittorrent tag `keep` works as well.
+- Settings > Downloads: "Fix download problems automatically" (**off**), how often to check, and a switch and limits per rule.
+- A qBittorrent connection in Settings > Connections, or `QBIT_URL`, `QBIT_USER` and `QBIT_PASSWORD`.
+- `GET /api/downloads` with a short summary (stalled, queued, waiting to import) for scripts.
+
+### Upgrading
+Nothing changes until you connect qBittorrent. Once connected, it is read every 10 minutes; nothing is removed unless you press a button or switch automatic fixing on.
+
 ## [1.6.0] - 2026-12-27
 
 ### Added

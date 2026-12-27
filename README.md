@@ -21,7 +21,8 @@ It reads your folders directly, so none of these apps is required.
 | Plex | Asks Plex to rescan after changes and, by default, empties Plex's trash afterwards | Optional (address and token) |
 | Seerr | Posters, and once a day or on demand sends failed requests again | Optional (address and API key) |
 | Jellyfin | Folders only: there is no Jellyfin connection, so Jellyfin picks up changes on its own library scan | No connection |
-| Sonarr, Radarr | Cleaning uses the folders only. Shows their [recycle bins](#radarr-and-sonarr-recycle-bin) on the Junk page. The duplicate ranking borrows their quality terms, and Organise gives loose films their own folder. For [Audio language](#default-audio-language) it reads each title's original language from them | Optional (address and API key) |
+| Sonarr, Radarr | Cleaning uses the folders only. Shows their [recycle bins](#radarr-and-sonarr-recycle-bin) on the Junk page. The duplicate ranking borrows their quality terms, and Organise gives loose films their own folder. For [Audio language](#default-audio-language) it reads each title's original language from them. For [Downloads](#stuck-downloads) it reads their queue, and imports or removes what you ask | Optional (address and API key) |
+| qBittorrent | Shows stuck downloads, and removes or resumes what you ask | Optional (address, user and password) |
 
 **Check this before you clean, especially with Jellyfin.** `.nfo` files count as junk by default. If Jellyfin, Sonarr or Radarr writes metadata you want to keep in `.nfo` files, remove `.nfo` from the junk types in Settings first. Images also count as junk unless their name is a common poster or fanart name or matches the video's name, so some artwork (for example `landscape` or `clearlogo`, or Jellyfin trickplay images saved next to the media) is listed too. Add such names to "Never touch names containing".
 
@@ -35,6 +36,7 @@ It reads your folders directly, so none of these apps is required.
 - Settings: which file types count as junk, which cases are low risk, names never to touch.
 - Optional schedule that cleans low-risk files, daily or weekly.
 - Optional: sets the default audio track. By default Spanish originals play in Spanish and everything else in English; both are settings. The Languages page shows what needs fixing and lets you choose per file.
+- Optional: shows downloads that are stalled, failed or waiting to import, and can fix them.
 
 ## Why does this exist?
 
@@ -105,6 +107,12 @@ The cleaner can make the right audio track the one that plays. **Settings > Audi
 - The list is empty until the first Preview or Run now, also after an upgrade from 1.5.0: that pass reads each file once more.
 - A choice does not change Plex's own audio language preference. A Spanish-original show that you set to English may still play Spanish in Plex until you change it there.
 - The page offers the languages of your settings only; a choice made earlier for another language is kept until you pick Suggested.
+
+## Stuck downloads
+
+With qBittorrent connected, the **Downloads** page lists what is stalled, stuck getting metadata, failed, waiting to import or done seeding, and says what automation would do about each. From there you can import, remove and search again, remove keeping the files, keep, or resume.
+
+Fixing things on its own is **off** until you switch it on in Settings > Downloads. It waits for 3 checks in a row and 24 hours without progress, removes at most 5 per check, leaves private torrents and everything you keep, never removes a download waiting to be imported, and judges nothing while qBittorrent, Sonarr, Radarr or the connection is unwell. See [docs/downloads.md](docs/downloads.md).
 
 ## Which duplicate copy should I keep?
 
@@ -192,14 +200,14 @@ Use `DATA_DIR=/mnt/user/data`, `CONFIG_DIR=/mnt/user/appdata/media-cleaner`, `PU
 
 ## How is it different from Maintainerr, Decluttarr, Cleanuparr and cleanarr?
 
-They solve other problems, and can run alongside it. Taken from each project's README in December 2026:
+Maintainerr solves another problem. Decluttarr and Cleanuparr do much more with download queues than the Downloads page does; if you run one of them, leave "Fix download problems automatically" off so that only one of them removes. Taken from each project's README in December 2026:
 
 | Project | What it cleans |
 |---|---|
 | [Maintainerr](https://github.com/Maintainerr/Maintainerr) | Whole titles, by rules such as unwatched or unrequested; works with Plex, Jellyfin or Emby |
 | [Decluttarr](https://github.com/ManiMatter/decluttarr) | Download queues of the *arr apps: stalled, failed, slow and orphaned downloads |
 | [Cleanuparr](https://github.com/Cleanuparr/Cleanuparr) | Download queues and clients: blocked or stalled downloads, seeding cleanup, orphaned files |
-| Media Cleaner | Leftover files inside the movie and TV folders, picked by you |
+| Media Cleaner | Leftover files inside the movie and TV folders, picked by you; stuck downloads in qBittorrent, Sonarr and Radarr |
 
 [selexin/cleanarr](https://github.com/selexin/cleanarr) is not compared: its page was not available when this was written.
 
@@ -221,6 +229,7 @@ The server is one Python file using only the standard library; the page is plain
 ```bash
 python tests/test_app.py
 python tests/test_audio.py   # default audio track; ffmpeg and mkvpropedit are faked
+python tests/test_downloads.py   # downloads; qBittorrent, Sonarr and Radarr are faked
 python tests/test_ui.py   # page tests; needs Playwright with Chromium, skips itself without it
 ```
 
