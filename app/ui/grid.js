@@ -28,8 +28,8 @@ function artFace(a,title){
  const im=h('img',{src:a.poster,alt:'',loading:'lazy'}); im.onerror=()=>{badArt.add(a.poster); im.onerror=null; im.replaceWith(letters())}; return im}
 // opts: badge (text or fn(name,list), e.g. "2 d" on Junk), meta (text or fn). On Junk every file counts as safe through tab (safeHere); there is no allSafe option
 function posterCard(name,list,opts={}){
- const card=h('div',{className:'poster'}); card.dataset.group=name; card.style.setProperty('--h',hue(name));   // the stamp keys.js resolves a card to its files by
- const a=artFor(list[0]), title=(a&&a.title)||name, risky=list.filter(f=>!safeHere(f)).length, review=SEL.stateOf(list)==='review';
+ const card=h('div',{className:'poster'}); card.dataset.group=name; card.style.setProperty('--h',hue(gname(name)));   // the stamp keys.js resolves a card to its files by
+ const a=artFor(list[0]), title=(a&&a.title)||gname(name), risky=list.filter(f=>!safeHere(f)).length, review=SEL.stateOf(list)==='review';
  const val=v=>typeof v==='function'?v(name,list):v, meta=val(opts.meta)||cardMeta(list), badge=val(opts.badge);
  const tile=h('span',{className:'tile'}); tile.append(artFace(a,title));
  const chip=h('span',{className:'chip'}), mrow=h('span',{className:'pmeta'},metaText(meta,risky),chip);

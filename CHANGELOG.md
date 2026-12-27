@@ -2,6 +2,40 @@
 
 All notable changes to this project are listed here, in the style of [Keep a Changelog](https://keepachangelog.com).
 
+## [1.6.0] - 2026-12-27
+
+### Added
+- A Languages page in the main menu: each file's sound tracks and default, with "Needs fixing" and "All with 2+ languages" views, search and pages of 100. Tick files and "Make default" (Suggested or a language from the settings). A chosen language is remembered per file and the automatic run keeps it. It runs as the same audio job as Run now, with progress and Stop.
+- Settings > Audio language: "Preferred language" (English by default) and "Keep original audio for" (Spanish by default). The defaults behave as 1.5.0 did; a change applies from the next scan, also to files already seen.
+
+### Changed
+- Preview, Run now, Stop, the status and the lists of changed and failed files moved from Settings > Audio language to the Languages page.
+- With Plex connected, shows of every kept language get that language as their Plex audio preference, not only Spanish ones.
+- Preview and Run now remember the tracks they read (`audio-tracks.json` in the settings folder), for the Languages page. Preview still changes no file.
+
+### Upgrading
+The Languages page is empty until the next Preview or Run now, which reads each file once more.
+
+## [1.5.0] - 2026-12-27
+
+### Added
+- Settings > Audio language: makes the right audio track the default, Spanish for titles made in Spanish and English for everything else. MKV, MP4 and M4V. No track is removed or re-encoded, a file without the wanted language is left alone, and a file shared with a download (hard link) is copied first so the download stays as it was. A copy needs the file's size plus 50 GB free, and a Dolby Vision file is never written without its Dolby Vision information. Preview lists what would change, Run now does it, Stop ends it after the file in hand, and the switch (off by default) adds it to the scheduled clean. Only new or changed files are read after the first pass. See [docs/audio-language.md](docs/audio-language.md).
+- Spanish-original shows in Plex get their audio language preference set to Spanish, once each.
+- Sonarr and Radarr connections (address and API key) in Settings > Connections, or `SONARR_URL`, `SONARR_API_KEY`, `RADARR_URL` and `RADARR_API_KEY`. They are only read.
+
+### Upgrading
+Rebuild the image: it now includes mkvtoolnix. Nothing changes until you connect Sonarr or Radarr and press Run now or switch it on.
+
+## [1.4.0] - 2026-12-26
+
+### Added
+- The Junk page also lists the recycle bins of Radarr and Sonarr (`_recycle/radarr` and `_recycle/sonarr` in the data folder): name, which app deleted the file, size and date. Restore puts a file back in its library and never overwrites one. See [docs/recycle-bin.md](docs/recycle-bin.md).
+- "Delete for good" for the chosen files only, from the bar or from the side panel, next to "Delete all junk".
+
+### Changed
+- "Delete from Junk after N days" now runs once a day, also when the scheduled clean is off (before, it ran only during a clean). It is still off by default. **If you had set it with the schedule off, old files in Junk are now deleted when the new version starts.** It covers only the files the cleaner moved; Radarr and Sonarr empty their own bins.
+- "Delete all junk" includes the two recycle bins and erases exactly the files the page listed, so one that arrives in a bin while the page is open is kept. A page left open from an older version is asked to reload. A file that cannot be deleted is now reported.
+
 ## [1.3.0] - 2026-12-21
 
 ### Added

@@ -1,14 +1,16 @@
-/* settings.js: the Settings page, six tabs and one save bar. */
+/* settings.js: the Settings page, seven tabs and one save bar. */
 const HELP={junk:['Junk file types','Text files, info files, links, torrents and system leftovers.'],image:['Loose images','Pictures that are not posters, fanart or episode thumbnails.'],sample:['Samples','Short preview videos named sample.'],folder:['Empty folders','Folders with nothing inside.'],extra:['Extras','Videos under 50 MB, such as deleted scenes.'],other:['Other files','Anything else: mp3, documents and so on.']};
-const STABS=[['cleaning','Cleaning','What counts as low risk, and when it gets cleaned on its own.'],['duplicates','Duplicates','Which copy to suggest keeping when a film or episode is there twice.'],['connections','Connections','How the cleaner talks to Seerr and Plex.'],['seerr','Seerr retry','Sending failed Seerr requests again once a day.'],['logs','Logs','What the cleaner did, kept 14 days.'],['about','About','Which version is running.']];
+const STABS=[['cleaning','Cleaning','What counts as low risk, and when it gets cleaned on its own.'],['duplicates','Duplicates','Which copy to suggest keeping when a film or episode is there twice.'],['audio','Audio language','Which sound track plays by default.'],['connections','Connections','How the cleaner talks to Seerr, Plex, Sonarr and Radarr.'],['seerr','Seerr retry','Sending failed Seerr requests again once a day.'],['logs','Logs','What the cleaner did, kept 14 days.'],['about','About','Which version is running.']];
 let sTab='cleaning', draft=null, dirty=false, connDraft={}, saving=false;
+const DAYS=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
 const GITHUB='https://github.com/killiantelleria/media-cleaner';
 const touch=()=>{dirty=true; saveBar()};
 const toggle=(on,set,title,text,extra,locked)=>{const c=h('input',{type:'checkbox',checked:on,disabled:!!locked,ariaLabel:title}); c.onchange=()=>{set(c.checked); touch()};
  const t=h('div',{},h('b',{textContent:title})); if(extra)t.append(h('span',{className:'risk',textContent:extra})); t.append(h('small',{textContent:text})); return h('label',{className:'opt'},c,t)};
 const sel=(opts,val,set,label)=>{const e=h('select',{className:'field',ariaLabel:label}); opts.forEach(([v,t])=>e.append(h('option',{value:v,textContent:t,selected:String(v)===String(val)}))); e.onchange=()=>{set(e.value); touch()}; return e};
 const num=(v,set,label)=>{const e=h('input',{type:'number',min:0,className:'field',value:v,ariaLabel:label}); e.style.width='96px'; e.onchange=()=>{set(Number(e.value)); touch()}; return e};
-const cv=k=>connDraft[k]!==undefined?connDraft[k]:(k==='seerrUrl'||k==='plexUrl'?conn[k]||'':'');
+const cv=k=>connDraft[k]!==undefined?connDraft[k]:(k.endsWith('Url')?conn[k]||'':'');
+const CONN_KEYS=['seerrUrl','seerrKey','plexUrl','plexToken','sonarrUrl','sonarrKey','radarrUrl','radarrKey'];
 function saveBar(){
  const bar=$('bar'); bar.className='bar sbar'; bar.style.display='';
  bar.replaceChildren(h('p',{},h('b',{className:dirty?'dirty':'',textContent:dirty?'Unsaved changes':'All saved'}),readOnly?h('small',{textContent:'  Preview: nothing can be saved'}):''),h('button',{className:'btn primary',textContent:saving?'Saving...':'Save',disabled:saving||readOnly,onclick:saveAll}))}
@@ -16,7 +18,7 @@ async function saveAll(){
  if(saving)return; saving=true; saveBar(); const errs=[], did=[]; let note='';
  try{
   let r=await api('settings',draft); errs.push(...(r.errors||[])); if(!errs.length){did.push('settings'); prefs=JSON.parse(JSON.stringify(draft))}
-  if(!errs.length&&Object.keys(connDraft).length){r=await api('secrets',{seerrUrl:cv('seerrUrl'),seerrKey:cv('seerrKey'),plexUrl:cv('plexUrl'),plexToken:cv('plexToken')}); errs.push(...(r.errors||[])); if(!errs.length){did.push('connections'); note=r.note||''}}
+  if(!errs.length&&Object.keys(connDraft).length){r=await api('secrets',Object.fromEntries(CONN_KEYS.map(k=>[k,cv(k)]))); errs.push(...(r.errors||[])); if(!errs.length){did.push('connections'); note=r.note||''}}
  }catch(e){errs.push('That did not work: '+e.message)}
  saving=false;
  if(errs.length){toast((did.length?'Settings saved, connections not: ':'')+errs[0]); saveBar(); return}
@@ -25,10 +27,12 @@ async function saveAll(){
 function connButtons(){
  const post=async(what,body)=>{try{return await api(what,body)}catch(e){return {errors:['That did not work: '+e.message]}}};
  const forget=(key,title,text,done)=>h('button',{className:'btn',textContent:'Forget '+title,onclick:()=>modal('Forget the saved '+title+'?',text,'Forget','primary',async()=>{const r=await post('secrets',{clear:[key]}); toast(r.errors.length?r.errors[0]:done); load(true)})});
- return [forget('seerrKey','Seerr key','Daily retries stop until you type a key again.','Seerr key forgotten'),forget('plexToken','Plex token','The cleaner will stop telling Plex to rescan until you type a token again.','Plex token forgotten'),
+ const arr=['Sonarr','Radarr'].flatMap(name=>{const low=name.toLowerCase(); return [forget(low+'Key',name+' key','Audio language stops reading '+name+' until you type a key again.',name+' key forgotten'),
+  h('button',{className:'btn',textContent:'Test '+name,onclick:async()=>{const r=await post(low+'-test',{[low+'Url']:cv(low+'Url'),[low+'Key']:cv(low+'Key')}); toast(r.errors.length?r.errors[0]:name+' works'+(r.version?': version '+r.version:''))}})]});
+ return {arr,main:[forget('seerrKey','Seerr key','Daily retries stop until you type a key again.','Seerr key forgotten'),forget('plexToken','Plex token','The cleaner will stop telling Plex to rescan until you type a token again.','Plex token forgotten'),
   h('button',{className:'btn',textContent:'Test Seerr',onclick:async()=>{const r=await post('seerr-test',{seerrUrl:cv('seerrUrl'),seerrKey:cv('seerrKey')}); toast(r.errors.length?r.errors[0]:'Seerr works: signed in as '+r.who+'. Failed requests waiting: '+r.failed)}}),
-  h('button',{className:'btn',textContent:'Test Plex',onclick:async()=>{const r=await post('plex-test',{plexUrl:cv('plexUrl'),plexToken:cv('plexToken')}); toast(r.errors.length?r.errors[0]:'Plex works: '+r.libraries+' libraries')}})]}
-const purgeNote=d=>d>0?' Files that have been in Junk for more than '+d+' days are deleted for good at each run.':'';
+  h('button',{className:'btn',textContent:'Test Plex',onclick:async()=>{const r=await post('plex-test',{plexUrl:cv('plexUrl'),plexToken:cv('plexToken')}); toast(r.errors.length?r.errors[0]:'Plex works: '+r.libraries+' libraries')}})]}}
+const purgeNote=d=>d>0?' Files that have been in Junk for more than '+d+' days are deleted for good, checked once a day even with this off.':'';
 let cleaning=false;
 async function runClean(expect){   // the saved settings run; expect = the deletions the dialog showed (the server refuses the run if more are due now); the toast says what moved and what was deleted from Junk
  if(cleaning)return; cleaning=true; toast('Working...',null,true); let r;
@@ -58,7 +62,7 @@ function cleaningTab(s,p){
  p.append(h('h3',{textContent:'Schedule'}));
  const auto=toggle(s.schedule.on,v=>s.schedule.on=v,'Clean low-risk files automatically','They are moved to Junk, where you can restore them.'+purgeNote(s.purgeDays)+(nextRun?' Next run: '+nextRun+'.':'')); p.append(auto);   // the text follows the Delete from Junk days below
  const time=h('input',{type:'time',className:'field',value:s.schedule.time,ariaLabel:'Time'}); time.onchange=()=>{s.schedule.time=time.value; touch()};
- p.append(h('div',{className:'inline'},sel([['daily','Every day'],['weekly','Every week']],s.schedule.every,v=>s.schedule.every=v,'How often'),sel(['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'].map((d,i)=>[i,d]),s.schedule.day,v=>s.schedule.day=Number(v),'Day, for weekly'),'at',time));
+ p.append(h('div',{className:'inline'},sel([['daily','Every day'],['weekly','Every week']],s.schedule.every,v=>s.schedule.every=v,'How often'),sel(DAYS.map((d,i)=>[i,d]),s.schedule.day,v=>s.schedule.day=Number(v),'Day, for weekly'),'at',time));
  p.append(h('h3',{textContent:'Safety'}),h('div',{className:'inline'},'Delete from Junk after',num(s.purgeDays,v=>{s.purgeDays=v; auto.querySelector('small').textContent='They are moved to Junk, where you can restore them.'+purgeNote(v)+(nextRun?' Next run: '+nextRun+'.':'')},'Days'),'days (0 = never)'),h('div',{className:'inline'},'Stop an automatic run above',num(s.limit,v=>s.limit=v,'Limit'),'files'));
  p.append(h('h3',{textContent:'Clean now'}),h('div',{className:'inline'},h('button',{className:'btn',textContent:'Run low-risk clean now',onclick:askRunClean})));
  p.append(h('h3',{textContent:'Kept (ignored) items: '+ignoredList.length}));
@@ -78,6 +82,7 @@ function duplicatesTab(s,p){
   h('div',{className:'inline'},sel([['smaller','Between equals, keep the smaller file'],['larger','Between equals, keep the larger file']],s.dupSize,v=>s.dupSize=v,'Size')),
   h('p',{className:'sub',textContent:'A better source means BluRay and WEB-DL over HDTV, DVD or a camera copy. HEVC (x265) gives smaller files at the same quality. With nothing ticked, the highest resolution wins. This only suggests which copy to keep: nothing moves to Junk until you press Move to Junk.'}))}
 function connectionsTab(s,p){
+ const buttons=connButtons();
  p.append(h('p',{className:'sub',textContent:'Saved on the server in the cleaner\'s own settings. Keys are never shown again: leave a key box empty to keep the saved one. If you change an address, type its key again. Test checks what is typed in the boxes, before you save.'}));
  p.append(h('details',{className:'sub'},h('summary',{textContent:'Where do I find these?'}),
   h('p',{},h('b',{textContent:'Seerr address'}),': the address you open Seerr at in your browser, with its port, for example http://192.168.1.20:5055 (use the server\'s IP address, not "localhost").'),
@@ -88,12 +93,30 @@ function connectionsTab(s,p){
  const field=(k,label,ph,type)=>{const i=h('input',{className:'field wide',value:cv(k),placeholder:ph,type:type||'text',autocomplete:type==='password'?'new-password':'off',ariaLabel:label}); i.oninput=()=>{connDraft[k]=i.value; touch()}; return i};
  p.append(h('h3',{textContent:'Seerr'}),field('seerrUrl','Seerr address','Seerr address, for example http://192.168.1.20:5055'),field('seerrKey','Seerr API key',conn.seerrSet?'Seerr API key: saved (type to replace)':'Seerr API key (Seerr > Settings > General)','password'),
   h('h3',{textContent:'Plex'}),field('plexUrl','Plex address','Plex address, for example http://192.168.1.20:32400'),field('plexToken','Plex token',conn.plexSet?'Plex token: saved (type to replace)':'Plex token','password'),
-  h('div',{className:'inline'},...connButtons()));
+  h('div',{className:'inline'},...buttons.main));
+ p.append(h('h3',{textContent:'Sonarr and Radarr'}),h('p',{className:'sub',textContent:'Optional, only for Audio language: they say which language each title was made in. In each app, Settings > General > Security shows the API Key. The cleaner only reads from them.'}),
+  field('sonarrUrl','Sonarr address','Sonarr address, for example http://192.168.1.20:8989'),field('sonarrKey','Sonarr API key',conn.sonarrSet?'Sonarr API key: saved (type to replace)':'Sonarr API key','password'),
+  field('radarrUrl','Radarr address','Radarr address, for example http://192.168.1.20:7878'),field('radarrKey','Radarr API key',conn.radarrSet?'Radarr API key: saved (type to replace)':'Radarr API key','password'),
+  h('div',{className:'inline'},...buttons.arr));
  p.append(h('h3',{textContent:'Telling Plex'}));
  if(!plexSet)p.append(h('p',{className:'sub',textContent:'Not connected. Add the Plex address and token above to let the cleaner tell Plex to rescan after changes.'}));
  else p.append(toggle(s.plexAuto,v=>s.plexAuto=v,'Tell Plex to rescan after every change','After a join, a move into folders, or cleaning videos.'),
   toggle(s.plexTrash,v=>s.plexTrash=v,'Also empty Plex\'s trash after the rescan','Joined parts and cleaned copies stop showing as Unavailable. Only entries whose file is gone are removed; anything with a file on disk stays, with its watched marks.'),
   h('p',{className:'sub',textContent:'To rescan right now, use the Update Plex button at the top of the page.'}))}
+// Audio language: the settings only (saved with the Save bar). Preview, Run now, Stop and the history are on the Languages page.
+function audioTab(s,p){
+ const set=!!(conn.sonarrSet||conn.radarrSet), plan=prefs.schedule;
+ const when=plan.on?', every '+(plan.every==='daily'?'day':DAYS[plan.day])+' at '+plan.time+'.'+(nextRun?' Next run: '+nextRun+'.':''):'. The scheduled cleaning is off (Cleaning tab), so for now it only runs when you press Run now on the Languages page.';
+ p.append(h('h3',{textContent:'Default audio track'}),toggle(s.audioDefault,v=>{s.audioDefault=v},'Set the default audio track automatically',audioRule(s)+' Runs with the scheduled cleaning'+when));
+ if(!set)p.append(h('p',{className:'sub',textContent:'Add Sonarr or Radarr under Connections first: they say which language each title was made in.'}),h('div',{className:'inline'},h('button',{className:'btn',textContent:'Go to Connections',onclick:()=>{sTab='connections'; renderSettings()}})));
+ p.append(h('div',{className:'inline'},h('button',{className:'btn',textContent:'Open the Languages page',onclick:()=>go('languages')})));
+ const names=Object.entries(languages).sort((a,b)=>a[1].localeCompare(b[1]));
+ const redraw=label=>{renderSettings(); const e=$('content').querySelector('[aria-label="'+label+'"]'); if(e)e.focus()};   // the sentence above follows the choice
+ const pref=sel(names,s.audioPreferred,v=>{s.audioPreferred=v; redraw('Preferred language')},'Preferred language');
+ const add=sel([['','Add a language...'],...names.filter(([c])=>!s.audioKeep.includes(c))],'',v=>{if(v){s.audioKeep=[...s.audioKeep,v]; redraw('Add a language to keep')}},'Add a language to keep');
+ const kept=s.audioKeep.map(c=>h('button',{className:'btn',textContent:languageName(c)+' ×',ariaLabel:'Stop keeping '+languageName(c),onclick:()=>{s.audioKeep=s.audioKeep.filter(x=>x!==c); touch(); redraw('Add a language to keep')}}));
+ p.append(h('h3',{textContent:'Languages'}),h('div',{className:'inline'},'Preferred language',pref),
+  h('p',{className:'sub',textContent:'Keep original audio for: a title made in one of these languages plays in its own language. A change is applied by the next scan.'}),h('div',{className:'inline'},...kept,add))}
 function seerrTab(s,p){
  if(!seerrInfo.set){p.append(h('p',{className:'sub',textContent:'Add the Seerr address and key under Connections first.'}),h('div',{className:'inline'},h('button',{className:'btn',textContent:'Go to Connections',onclick:()=>{sTab='connections'; renderSettings()}}))); return}
  const last=seerrInfo.last;
@@ -123,6 +146,6 @@ function renderSettings(){
  if(!draft)draft=JSON.parse(JSON.stringify(prefs));
  const tabs=h('div',{className:'tabs',role:'tablist',ariaLabel:'Settings'}); let on=null;
  STABS.forEach(([k,t])=>{const b=h('button',{className:'tab',role:'tab',textContent:t,onclick:()=>{sTab=k; renderSettings()}}); b.setAttribute('aria-selected',String(k===sTab)); if(k===sTab)on=b; tabs.append(b)});
- const p=h('div',{className:'panel',role:'tabpanel'}); ({cleaning:cleaningTab,duplicates:duplicatesTab,connections:connectionsTab,seerr:seerrTab,logs:logsTab,about:aboutTab})[sTab](draft,p);
+ const p=h('div',{className:'panel',role:'tabpanel'}); ({cleaning:cleaningTab,duplicates:duplicatesTab,audio:audioTab,connections:connectionsTab,seerr:seerrTab,logs:logsTab,about:aboutTab})[sTab](draft,p);
  $('content').replaceChildren(tabs,cards(p)); saveBar(); on.scrollIntoView({block:'nearest',inline:'center'})}
 PAGES.settings={render:()=>renderSettings()};

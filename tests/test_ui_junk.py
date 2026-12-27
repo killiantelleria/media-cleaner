@@ -28,7 +28,7 @@ def t_mcux3_8_ac2(b):   # badges "2 d", "3 d", "12 d" in that order; no badge an
     p = junk_page(b, [*SOON[4:], *SOON[:2], *SOON[2:4]])   # the server order is not the page order
     assert titles(p) == ["Old Show", "Mid Show", "New Show"] and badges(p) == ["2 d", "3 d", "12 d"], (titles(p), badges(p))
     sub = p.inner_text("#sub"); assert "6 files waiting" in sub and "Restore them or delete them for good" in sub and "after 14 days" in sub, sub
-    assert p.evaluate("viewGroups().map(g=>g[0])") == titles(p), "the drawer, the keys and Select all walk the same order as the cards"
+    assert p.evaluate("viewGroups().map(g=>g[0].split('\\n')[0])") == titles(p), "the drawer, the keys and Select all walk the same order as the cards"
     assert not p.errors, p.errors
     q = junk_page(b, SOON, days=0)   # Delete-after off: no badge, sorted oldest first, the sub as in 1.1.1
     assert q.locator(".timer").count() == 0 and titles(q) == ["Old Show", "Mid Show", "New Show"], (titles(q), badges(q))
@@ -58,7 +58,7 @@ def t_mcux3_8_ac3(b):   # the band: count of titles with 3 days or less, "Select
     off = junk_page(b, title("Old Show", 12), days=0); assert off.locator("#strip *").count() == 0
     late = junk_page(b, title("Overdue", 30)); assert band(late).startswith("1 title is deleted for good") and badges(late) == ["0 d"], (band(late), badges(late))
 
-def t_mcux3_8_ac4(b):   # Restore F files posts /api/restore with the picked paths; Delete for good keeps the DELETE modal and posts /api/delete {}; empty Junk
+def t_mcux3_8_ac4(b):   # Restore F files posts /api/restore with the picked paths; Delete all keeps the DELETE modal and posts the listed paths; empty Junk
     p = junk_page(b, SOON); tick = lambda g: p.locator(".poster:has(.ptitle:text-is('%s')) .pick input" % g).click()
     tick("Old Show"); tick("New Show"); assert p.locator("#bar button.primary").inner_text().strip() == "Restore 4 files"
     p.click("#bar button.primary")
@@ -72,7 +72,7 @@ def t_mcux3_8_ac4(b):   # Restore F files posts /api/restore with the picked pat
     for _ in range(40):
         if posted("/api/delete"): break
         q.wait_for_timeout(100)
-    assert posted("/api/delete") == [{}], posted("/api/delete")
+    assert [sorted(x["paths"]) for x in posted("/api/delete")] == [sorted(f["path"] for f in SOON)], posted("/api/delete")
     e = open_page(b, 1280, junk=[]); goto(e, "Junk"); e.wait_for_selector(".empty"); assert "Junk is empty" in e.inner_text("#content") and e.locator("#strip *").count() == 0
 
 def t_mcux3_8_drawer_date(b):   # the drawer says "Moved to Junk on <date>" per file; a file with no stamp says "Waiting in Junk"
@@ -109,7 +109,7 @@ def t_mcux3_8_never_more_than_allowed(b):   # days left are floored from the sta
     junk = [jfile("Almost", "S01/a.nfo", 12, off=-3600), jfile("Exact", "S01/a.nfo", 12, off=3600), jfile("Due", "S01/a.nfo", 14, off=-60), jfile("Fresh", "S01/a.nfo", 0, off=0), jfile("Edge", "S01/a.nfo", 13, off=-3600)]
     p = junk_page(b, junk); assert titles(p) == ["Due", "Edge", "Almost", "Exact", "Fresh"] and badges(p) == ["0 d", "0 d", "1 d", "2 d", "13 d"], (titles(p), badges(p))
     tip = p.eval_on_selector_all("#content .poster .timer", "els=>els.map(e=>[e.dataset.days,e.title])")
-    assert tip[0] == ["0", "Due now: it is deleted for good at the next cleaning"], tip   # overdue
+    assert tip[0] == ["0", "Due now: it is deleted for good at the next daily check"], tip   # overdue
     assert tip[1] == ["0", "Less than a day left before it is deleted for good"], tip   # 23 hours left: "0 d", but not due yet
     assert tip[2] == ["1", "At least 1 day left before it is deleted for good"] and tip[4] == ["13", "At least 13 days left before it is deleted for good"], tip
     assert band(p).startswith("4 titles are deleted for good in 3 days or less"), band(p)   # Due, Edge, Almost and Exact are at 3 days or less; Fresh is not

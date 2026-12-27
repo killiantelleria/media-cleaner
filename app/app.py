@@ -2,7 +2,8 @@
 """Media cleaner: find junk in movies/ and tv/, move it to a quarantine, restore or delete it.
 
 Nothing is removed by a scan. "Move to junk" only renames files into JUNK (same disk,
-instant, restorable). Only "Delete for good" erases, and only inside JUNK.
+instant, restorable). Only "Delete for good" and the purge by age erase, and only inside JUNK and the two
+recycle bins of Radarr and Sonarr (ARR_BINS).
 Standard library only.
 """
 import datetime, gzip, logging, logging.handlers, traceback, hashlib, hmac, json, os, re, shutil, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
@@ -13,13 +14,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 DATA = os.path.realpath(os.environ.get("DATA_DIR", "/data"))
 JUNK = os.path.join(DATA, "_junk")
 LIBRARIES = {"tv": os.environ.get("TV_DIR", "media/tv"), "movies": os.environ.get("MOVIES_DIR", "media/movies")}
+# Radarr and Sonarr can move what they delete or replace into DATA/_recycle/<app> (their "Recycling Bin" setting).
+# They keep the folder inside the library, set the file's time to the moment it was binned, and erase it themselves.
+ARR_BINS = {"radarr": "movies", "sonarr": "tv"}
 CONFIG = os.environ.get("CONFIG_DIR", "/config")          # settings, run log, poster cache
 TMDB_KEY = os.environ.get("TMDB_API_KEY", "")            # optional: your own free TMDB key
-# Seerr and Plex are optional. Their address and key are typed in Settings > Connections (kept in CONFIG/secrets.json,
-# readable by the cleaner only, never sent back to the page); the SEERR_URL, SEERR_API_KEY, PLEX_URL and PLEX_TOKEN
-# environment variables still work as a fallback.
-SECRET_ENV = {"seerrUrl": "SEERR_URL", "seerrKey": "SEERR_API_KEY", "plexUrl": "PLEX_URL", "plexToken": "PLEX_TOKEN"}
-KEY_URL = {"seerrKey": "seerrUrl", "plexToken": "plexUrl"}  # each key belongs to one address
+# Seerr, Plex, Sonarr and Radarr are optional. Their address and key are typed in Settings > Connections (kept in CONFIG/secrets.json,
+# readable by the cleaner only, never sent back to the page); the SEERR_URL, SEERR_API_KEY, PLEX_URL, PLEX_TOKEN,
+# SONARR_URL, SONARR_API_KEY, RADARR_URL and RADARR_API_KEY environment variables still work as a fallback.
+SECRET_ENV = {"seerrUrl": "SEERR_URL", "seerrKey": "SEERR_API_KEY", "plexUrl": "PLEX_URL", "plexToken": "PLEX_TOKEN",
+              "sonarrUrl": "SONARR_URL", "sonarrKey": "SONARR_API_KEY", "radarrUrl": "RADARR_URL", "radarrKey": "RADARR_API_KEY"}
+KEY_URL = {"seerrKey": "seerrUrl", "plexToken": "plexUrl", "sonarrKey": "sonarrUrl", "radarrKey": "radarrUrl"}  # each key belongs to one address
+SERVICE = {"seerrUrl": "Seerr", "plexUrl": "Plex", "sonarrUrl": "Sonarr", "radarrUrl": "Radarr"}
 ONLINE = os.environ.get("POSTERS_ONLINE", "1") == "1"    # 0 = never contact the internet
 READ_ONLY = os.environ.get("READ_ONLY", "0") == "1"      # 1 = look only, refuse every change
 HOST = os.environ.get("HOST", "0.0.0.0")
@@ -134,6 +140,9 @@ DEFAULTS = {
     "limit": 2000,                    # a scheduled run stops if it would move more than this
     "plexTrash": True,                # after the rescan, empty Plex's trash so replaced and removed files stop showing as Unavailable
     "plexAuto": True,                 # tell Plex to rescan after the cleaner changes files (when Plex is set up)
+    "audioDefault": False,            # set the default audio track by original language, as a step of the scheduled clean
+    "audioPreferred": "eng",          # the language that plays, except for titles made in a language of the next list
+    "audioKeep": ["spa"],             # ... those keep their original audio
     "seerrRetry": {"on": True, "time": "08:00"},  # once a day, send again the requests Seerr marked FAILED (when Seerr is set up)
     "dupGood": [720, 1080],           # which duplicate to suggest keeping: these resolutions are equally good
     "dupSource": True,                # ... then the better source: BluRay and WEB-DL over an HDTV capture (after the encoding)
@@ -199,7 +208,7 @@ def save_secrets(raw):
         if not value:
             continue
         if name.endswith("Url") and not re.match(r"^https?://[^\s/]+(:\d{1,5})?(/\S*)?$", value):
-            errors.append("%s must look like http://192.168.1.20:5055" % ("Seerr address" if name == "seerrUrl" else "Plex address"))
+            errors.append("%s address must look like http://192.168.1.20:5055" % SERVICE[name])
         elif not name.endswith("Url") and (len(value) > 300 or re.search(r"\s", value)):
             errors.append("That key has spaces or is too long")
         else:
@@ -214,7 +223,7 @@ def save_secrets(raw):
             continue
         have.pop(key_name, None)
         if before[key_name] and not secret(key_name, have) and key_name not in (raw.get("clear") or []):
-            notes.append("The %s address changed: enter the %s again" % (("Seerr", "API key") if key_name == "seerrKey" else ("Plex", "token")))
+            notes.append("The %s address changed: enter the %s again" % (SERVICE[url_name], "token" if key_name == "plexToken" else "API key"))
     os.makedirs(CONFIG, exist_ok=True)
     path = os.path.join(CONFIG, "secrets.json")
     fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -230,7 +239,9 @@ def save_secrets(raw):
 def connections():
     """What the page may know: addresses and whether a key exists, never the keys."""
     return {"seerrUrl": secret("seerrUrl"), "seerrSet": bool(secret("seerrUrl") and secret("seerrKey")),
-            "plexUrl": secret("plexUrl"), "plexSet": bool(secret("plexUrl") and secret("plexToken"))}
+            "plexUrl": secret("plexUrl"), "plexSet": bool(secret("plexUrl") and secret("plexToken")),
+            "sonarrUrl": secret("sonarrUrl"), "sonarrSet": bool(secret("sonarrUrl") and secret("sonarrKey")),
+            "radarrUrl": secret("radarrUrl"), "radarrSet": bool(secret("radarrUrl") and secret("radarrKey"))}
 
 
 def read_json(name, default):
@@ -282,6 +293,12 @@ def clean_settings(raw):
         s["plexTrash"] = bool(raw["plexTrash"])
     if "plexAuto" in raw:
         s["plexAuto"] = bool(raw["plexAuto"])
+    if "audioDefault" in raw:
+        s["audioDefault"] = bool(raw["audioDefault"])
+    if isinstance(raw.get("audioPreferred"), str) and raw["audioPreferred"] in LANGUAGES:
+        s["audioPreferred"] = raw["audioPreferred"]
+    if isinstance(raw.get("audioKeep"), list):
+        s["audioKeep"] = list(dict.fromkeys(c for c in raw["audioKeep"] if isinstance(c, str) and c in LANGUAGES))
     retry = raw.get("seerrRetry")
     if isinstance(retry, dict):
         s["seerrRetry"]["on"] = bool(retry.get("on"))
@@ -364,16 +381,35 @@ def run_auto(how, expect_deletes=None):
         return entry
 
 
+def daily_purge(done):
+    """Once a day, with the scheduled clean on or off: erase what has been in Junk longer than the purge days.
+    'done' is the day of the last look; returns today."""
+    today = datetime.date.today()
+    if done != today:
+        done = today  # recorded first: a failure waits for tomorrow, and never holds up the scheduled clean
+        try:
+            days = settings()["purgeDays"]
+            if days and not READ_ONLY:
+                with LOCK:
+                    delete_junk(days)
+        except Exception:
+            log.exception("daily purge problem")
+    return done
+
+
 def scheduler():
-    due, seen = None, None
+    due, seen, purged = None, None, None
     while True:
         try:
+            purged = daily_purge(purged)
             plan = settings()["schedule"]
             if plan != seen:  # new or changed: wait for the next occurrence, do not run at once
                 seen, due = plan, next_run(plan, datetime.datetime.now())
             if plan["on"] and datetime.datetime.now() >= due:
                 due = next_run(plan, datetime.datetime.now())
                 log.info("scheduled run: %s", json.dumps(run_auto("schedule")))
+                if settings()["audioDefault"]:  # one more step of the same run, in its own thread (a first pass takes hours)
+                    log.info("scheduled audio tracks: %s", json.dumps(start_audio("run", "schedule")))
         except Exception as e:  # keep the scheduler alive whatever happens
             log.exception("scheduler problem")
         time.sleep(30)
@@ -393,14 +429,14 @@ def seerr_api(method, path, url=None, key=None, timeout=90):
         return json.loads(response.read(5 * MB) or b"{}")
 
 
-def seerr_error_text(e):
-    """Plain English for a failed call to Seerr: never the raw operating-system or Python text."""
+def seerr_error_text(e, who="Seerr"):
+    """Plain English for a failed call to Seerr (or Sonarr, Radarr): never the raw operating-system or Python text."""
     if isinstance(e, urllib.error.HTTPError):
-        return "Seerr refused the key (%s)" % e.code if e.code in (401, 403) else "Seerr said %s" % e.code
+        return "%s refused the key (%s)" % (who, e.code) if e.code in (401, 403) else "%s said %s" % (who, e.code)
     reason = getattr(e, "reason", e)
     if isinstance(e, TimeoutError) or isinstance(reason, TimeoutError) or "timed out" in str(reason):
-        return "Seerr took too long to answer"
-    return "Seerr did not answer (is it running? check the address)"
+        return "%s took too long to answer" % who
+    return "%s did not answer (is it running? check the address)" % who
 
 
 def typed_or_saved(body, url_name, key_name, label):
@@ -659,7 +695,7 @@ def scan(library):
                               "folder": parts_dir[0], "name": "/".join(parts_dir[1:]) or parts_dir[0], "size": 0, "cat": "folder"})
         for name in files:
             path = os.path.join(folder, name)
-            if os.path.islink(path):
+            if os.path.islink(path) or name.startswith(AUDIO_TMP):
                 continue
             try:
                 size = os.path.getsize(path)
@@ -773,6 +809,15 @@ def junk_stamp(stamp):
         return 0
 
 
+def junk_item(path, lib, parts, size, ts, source, empty=False):
+    """One row of the Junk page. 'parts' is the path inside the library; 'from' says who put it there."""
+    top = parts[0] if len(parts) > 1 or empty else os.path.splitext(parts[0])[0]
+    title, year = title_of(top)
+    return {"path": path, "lib": lib, "group": title, "year": year, "folder": parts[0] if len(parts) > 1 else "",
+            "name": "/".join(parts[1:]) or parts[0], "size": size, "cat": "junked", "from": source,
+            "junked": datetime.date.fromtimestamp(ts).isoformat() if ts else "", "junkedTs": ts}   # junked: the day (shown in the drawer); junkedTs: the exact stamp, the page counts the days left from it
+
+
 def junk_list():
     items, stamps = [], read_json("junked.json", {})
     if not isinstance(stamps, dict):
@@ -784,13 +829,45 @@ def junk_list():
             rel = os.path.relpath(path, JUNK).replace(os.sep, "/")
             lib = next((k for k, v in LIBRARIES.items() if rel.startswith(v + "/")), "tv")
             parts = rel[len(LIBRARIES[lib]) + 1:].split("/")
-            top = parts[0] if len(parts) > 1 or not name else os.path.splitext(parts[0])[0]
-            title, year = title_of(top)
-            ts = junk_stamp(stamps.get(rel))  # junked: the day (shown in the drawer); junkedTs: the exact stamp, the page counts the days left from it
-            items.append({"path": rel, "lib": lib, "group": title, "year": year, "folder": parts[0] if len(parts) > 1 else "",
-                          "name": "/".join(parts[1:]) or parts[0], "size": os.path.getsize(path) if name else 0, "cat": "junked",
-                          "junked": datetime.date.fromtimestamp(ts).isoformat() if ts else "", "junkedTs": ts})
+            items.append(junk_item(rel, lib, parts, os.path.getsize(path) if name else 0, junk_stamp(stamps.get(rel)), "cleaner", not name))
     return sorted(items, key=lambda i: i["path"].lower())
+
+
+def arr_bin(source):
+    """The folder of one arr's recycle bin, or None when it is a link (or sits behind one): a link could lead anywhere."""
+    path = os.path.join(DATA, "_recycle", source)
+    return path if os.path.realpath(path) == path else None
+
+
+def bin_list():
+    """The files in the recycle bins of Radarr and Sonarr. Links are not listed."""
+    items = []
+    for source, lib in ARR_BINS.items():
+        base = arr_bin(source)
+        for folder, _, files in os.walk(base) if base else ():
+            for name in files:
+                path = os.path.join(folder, name)
+                if os.path.islink(path):
+                    continue
+                try:
+                    info = os.stat(path)
+                except OSError:  # the arr erased it while we looked
+                    continue
+                parts = os.path.relpath(path, base).replace(os.sep, "/").split("/")
+                items.append(junk_item("_recycle/%s/%s" % (source, "/".join(parts)), lib, parts, info.st_size, junk_stamp(info.st_mtime), source))
+    return sorted(items, key=lambda i: i["path"].lower())
+
+
+def junk_place(path):
+    """For a path on the Junk page: (the folder it is held in, the folder it goes back to, its path inside both)."""
+    for source, lib in ARR_BINS.items():
+        prefix = "_recycle/%s/" % source
+        if path.startswith(prefix):
+            held = arr_bin(source)
+            if not held:
+                raise ValueError("the recycle folder is a link, so it is left alone")
+            return held, os.path.join(DATA, LIBRARIES[lib]), path[len(prefix):]
+    return JUNK, DATA, path
 
 
 def ignore(library, paths, undo=False):
@@ -826,10 +903,11 @@ def version_info():
 def everything():
     disk = shutil.disk_usage(DATA)
     began = time.time()
-    data = {"tv": scan("tv"), "movies": scan("movies"), "junk": junk_list(),
+    data = {"tv": scan("tv"), "movies": scan("movies"), "junk": junk_list() + bin_list(),
             "disk": {"used": disk.used, "total": disk.total}, "readOnly": READ_ONLY,
             "settings": settings(), "runs": read_json("runs.json", [])[:5],
             "plex": {"set": bool(secret("plexUrl") and secret("plexToken"))}, "conn": connections(),
+            "languages": {code: name for code, (name, _, _) in LANGUAGES.items()},
             "seerr": {"set": bool(secret("seerrUrl") and secret("seerrKey")), "last": (read_json("seerr-retry.json", [])[:1] or [None])[0],
                       "next": next_run({"every": "daily", "day": 0, "time": settings()["seerrRetry"]["time"]}, datetime.datetime.now()).strftime("%a %d %b, %H:%M") if settings()["seerrRetry"]["on"] else "",
                       "failed": seerr_failed_count()},
@@ -1088,7 +1166,7 @@ def split_plan(library="movies"):
                 size = os.path.getsize(path)
             except OSError:
                 continue
-            if ext.lower() in VIDEO and size >= 50 * MB and not SAMPLE.search(stem) and not os.path.islink(path) \
+            if ext.lower() in VIDEO and size >= 50 * MB and not SAMPLE.search(stem) and not os.path.islink(path) and not name.startswith(AUDIO_TMP) \
                     and os.path.relpath(path, DATA).replace(os.sep, "/") not in ignored:
                 videos.append((name, stem, size))
         films = {}
@@ -1164,7 +1242,7 @@ def split_left_scan(library):
                 big = os.path.getsize(path) >= 50 * MB
             except OSError:
                 continue
-            if ext.lower() in VIDEO and big and not SAMPLE.search(stem) and not os.path.islink(path) and os.path.relpath(path, DATA).replace(os.sep, "/") not in ignored:
+            if ext.lower() in VIDEO and big and not name.startswith(AUDIO_TMP) and not SAMPLE.search(stem) and not os.path.islink(path) and os.path.relpath(path, DATA).replace(os.sep, "/") not in ignored:
                 films.setdefault(film_key(name) or part_key(name) or ("", stem.lower()), []).append(stem)
         if len(films) == 1:
             name = folder_name(sorted(next(iter(films.values())))[0])
@@ -1229,9 +1307,9 @@ def split_undo():
 ART_LOCK = threading.Lock()
 
 
-def fetch(url, limit=5 * MB, headers={}, method=None):
+def fetch(url, limit=5 * MB, headers={}, method=None, timeout=10):
     request = urllib.request.Request(url, headers={"User-Agent": "media-cleaner/1.0", **headers}, method=method)
-    with urllib.request.urlopen(request, timeout=10) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return response.read(limit)
 
 
@@ -1308,13 +1386,28 @@ def restore(paths):
     done, errors = 0, []
     for rel in paths:
         try:
-            source, target = inside(JUNK, rel), inside(DATA, rel)
+            held, home, inner = junk_place(rel)
+            source, target = inside(held, inner), inside(home, inner)
             if os.path.exists(target):
                 raise OSError("a file with that name is already there")
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            os.rename(source, target)
+            if not os.path.exists(source):
+                raise OSError("it is not there any more")
+            made, folder = [], os.path.dirname(target)
+            while not os.path.isdir(folder):  # the folders this restore creates, deepest first
+                made.append(folder)
+                folder = os.path.dirname(folder)
+            try:
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                os.rename(source, target)
+            except OSError:
+                for folder in made:
+                    try:
+                        os.rmdir(folder)
+                    except OSError:
+                        pass
+                raise
             done += 1
-            prune(os.path.dirname(source), os.path.realpath(JUNK))
+            prune(os.path.dirname(source), os.path.realpath(held))
         except (OSError, ValueError) as e:
             errors.append("%s: %s" % (rel, e))
     log.info("restore: %d restored, %d problems %s", done, len(errors), errors[:3])
@@ -1346,20 +1439,659 @@ def junk_older_than(days, now=None):
     return out
 
 
-def delete_junk(older_than_days=0, now=None):
-    """Erase from junk only: all of it, or what has been there longer than N days."""
-    items = junk_older_than(older_than_days, now) if older_than_days else junk_list()
+def delete_junk(older_than_days=0, now=None, paths=None):
+    """Erase from Junk and the two recycle bins only: what is listed in 'paths', or everything. With days: only what the
+    cleaner itself junked longer ago than that (Radarr and Sonarr empty their own bins by age)."""
+    items = junk_older_than(older_than_days, now) if older_than_days else junk_list() + bin_list()
+    errors = []
+    if paths is not None:  # an empty choice erases nothing
+        listed = {i["path"]: i for i in items}
+        errors = ["%s: not in Junk" % p for p in paths if p not in listed]
+        items = [listed[p] for p in paths if p in listed]
     done = 0
     for item in items:
         try:
-            path = inside(JUNK, item["path"])
+            held, _, inner = junk_place(item["path"])
+            path = inside(held, inner)
             os.rmdir(path) if os.path.isdir(path) else os.remove(path)
             done += 1
-            prune(os.path.dirname(path), os.path.realpath(JUNK))
+            prune(os.path.dirname(path), os.path.realpath(held))
+        except (OSError, ValueError) as e:
+            errors.append("%s: %s" % (item["path"], e))
+    log.info("delete for good: %d files%s, %d problems %s", done, " older than %d days" % older_than_days if older_than_days else "", len(errors), errors[:3])
+    return {"done": done, "errors": errors[:20]}
+
+
+# --- default audio track (needs ffmpeg and mkvtoolnix) ----------------------------------
+# A title made in a language of the "keep original audio" list plays in it, everything else in the preferred language (by
+# default: Spanish originals in Spanish, the rest in English). Only the "default" flag changes: no track is removed or
+# re-encoded, and a file without the wanted language is left alone. Sonarr and Radarr say each title's original language.
+AUDIO_EXT = (".mkv", ".mp4", ".m4v")   # AVI has no default flag
+# code: the name Sonarr and Radarr give the language, Plex's code for it, and the tags a track may carry
+LANGUAGES = {code: (name, plex, tuple(tags.split(","))) for code, name, plex, tags in (line.split() for line in """
+eng English en-US eng,en
+spa Spanish es-ES spa,es,esp
+fre French fr-FR fre,fra,fr
+ger German de-DE ger,deu,de
+ita Italian it-IT ita,it
+por Portuguese pt-PT por,pt
+dut Dutch nl-NL dut,nld,nl
+cat Catalan ca-ES cat,ca
+swe Swedish sv-SE swe,sv
+nor Norwegian nb-NO nor,nob,no,nb
+dan Danish da-DK dan,da
+fin Finnish fi-FI fin,fi
+pol Polish pl-PL pol,pl
+rus Russian ru-RU rus,ru
+tur Turkish tr-TR tur,tr
+ara Arabic ar-SA ara,ar
+hin Hindi hi-IN hin,hi
+tam Tamil ta-IN tam,ta
+tel Telugu te-IN tel,te
+tha Thai th-TH tha,th
+chi Chinese zh-CN chi,zho,zh
+jpn Japanese ja-JP jpn,ja
+kor Korean ko-KR kor,ko
+""".strip().splitlines())}
+AUDIO_CODES = {code: tags for code, (_, _, tags) in LANGUAGES.items()}
+AUDIO_NAMES = {**{tag: name for name, _, tags in LANGUAGES.values() for tag in tags}, "und": "Unknown", "": "Unknown"}
+AUDIO_SKIP_TITLE = re.compile(r"comment|coment|descri|director|audio ?desc", re.I)   # commentary and audio description
+AUDIO_TMP = ".audiodefault-tmp"        # hidden: Plex, Sonarr and Radarr ignore it
+AUDIO_SETTLE = 600                     # a file changed in the last 10 minutes may still be arriving: next run
+AUDIO_SPARE = 50 * 10 ** 9             # a copy is made only with this much room to spare beyond the file itself
+AUDIO = {}                             # the running or last job
+AUDIO_GUARD = threading.Lock()
+LANG_PAGE = 100                          # rows of the Languages page sent at a time
+
+
+def arr_get(url, key, path, timeout=120):
+    request = urllib.request.Request(url + "/api/v3/" + path, headers={"X-Api-Key": key, "Accept": "application/json", "User-Agent": "media-cleaner/1.0"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read())
+
+
+def test_arr(label, body):
+    url, key, error = typed_or_saved(body, label.lower() + "Url", label.lower() + "Key", label)
+    if error:
+        return {"done": 0, "errors": [error]}
+    try:
+        return {"done": 1, "errors": [], "version": str(arr_get(url, key, "system/status", 15).get("version", ""))}
+    except Exception as e:
+        return {"done": 0, "errors": [seerr_error_text(e, label)]}
+
+
+def arr_set(name):
+    """(address, key) of Sonarr or Radarr, or None when it is not connected."""
+    url, key = address_and_key(name + "Url", name + "Key")
+    return (url, key) if url and key else None
+
+
+def original_language(item):
+    return (item.get("originalLanguage") or {}).get("name") or ""
+
+
+def audio_want(original, s):
+    """The language a title should play in: its original one when that is on the keep list, else the preferred one."""
+    return next((c for c in s["audioKeep"] if LANGUAGES[c][0] == original), s["audioPreferred"])
+
+
+def audio_wanted(item, s=None):
+    return audio_want(original_language(item), s or settings())
+
+
+def audio_tracks(info):
+    return [s for s in info.get("streams", []) if s.get("codec_type") == "audio"]
+
+
+def audio_lang(stream):
+    return str(stream.get("tags", {}).get("language", "")).lower().split("-")[0]
+
+
+def is_default(stream):
+    return bool(stream.get("disposition", {}).get("default"))
+
+
+def audio_current(audio):
+    """The track that plays now: the first default one, else the first."""
+    return next((i for i, s in enumerate(audio) if is_default(s)), 0)
+
+
+def audio_has(audio, code):
+    return any(audio_lang(s) in AUDIO_CODES[code] for s in audio)
+
+
+def audio_target(audio, choice, want):
+    """The language chosen on the Languages page while the file has it, else the suggested one."""
+    return choice if choice in LANGUAGES and audio_has(audio, choice) else want
+
+
+def audio_kept(info):
+    """What is remembered of a file's tracks: enough to list it, and for audio_pick to judge it without opening it."""
+    return [{"codec_type": "audio", "tags": s.get("tags", {}), "disposition": dict(s.get("disposition", {}))} for s in audio_tracks(info)]
+
+
+def audio_id(key):
+    return hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:24]
+
+
+def audio_pick(info, want):
+    """Which audio track to make default, or None when nothing has to change."""
+    audio = audio_tracks(info)
+    if len(audio) < 2:
+        return None
+    if audio_lang(audio[audio_current(audio)]) in AUDIO_CODES[want] and sum(map(is_default, audio)) <= 1:
+        return None
+    good = [i for i, s in enumerate(audio) if audio_lang(s) in AUDIO_CODES[want]]
+    plain = [i for i in good if not AUDIO_SKIP_TITLE.search(str(audio[i].get("tags", {}).get("title", "")))
+             and not audio[i].get("disposition", {}).get("comment") and not audio[i].get("disposition", {}).get("visual_impaired")]
+    return (plain or good or [None])[0]
+
+
+def arr_local(lib, path, folder):
+    """Where a file that Sonarr or Radarr names is for us. They may see the library under another path: then it is taken
+    from the title's own folder on, which sits directly in the library. Anything that would leave the library is refused."""
+    root = os.path.realpath(os.path.join(DATA, LIBRARIES[lib]))
+    path, folder = path.replace("\\", "/"), folder.replace("\\", "/").rstrip("/")
+    here = root.replace(os.sep, "/") + "/"
+    if path.startswith(here):
+        return inside(root, path[len(here):])
+    parent = folder.rpartition("/")[0] + "/"
+    if folder[len(parent):] in ("", ".", "..") or not path.startswith(folder + "/"):
+        raise ValueError("not in its title's folder: %s" % path)
+    return inside(root, path[len(parent):])
+
+
+def audio_library(problems, prefs):
+    """(files, {tvdb id: language} of the series that keep their original audio). A file: (library, their path, their
+    folder, original language, title, detail)."""
+    files, kept = [], {}
+    sonarr, radarr = arr_set("sonarr"), arr_set("radarr")
+    if sonarr:
+        try:
+            for s in arr_get(*sonarr, "series"):
+                orig = original_language(s)
+                want = audio_want(orig, prefs)
+                if want in prefs["audioKeep"] and LANGUAGES[want][0] == orig and s.get("tvdbId"):
+                    kept[str(s["tvdbId"])] = want
+                if s.get("statistics", {}).get("episodeFileCount"):
+                    for f in arr_get(*sonarr, "episodefile?seriesId=%d" % int(s["id"])):
+                        name = f["path"].replace("\\", "/").rpartition("/")[2]
+                        hit = EPISODE.search(name)
+                        files.append(("tv", f["path"], s["path"], orig, s.get("title", ""), hit.group(1).upper() if hit else name))
+        except Exception as e:
+            log.warning("audio tracks: %s", str(e)[:200])
+            problems.append(seerr_error_text(e, "Sonarr"))
+    if radarr:
+        try:
+            for m in arr_get(*radarr, "movie"):
+                f = m.get("movieFile")
+                if f:
+                    title = "%s (%s)" % (m.get("title", ""), m["year"]) if m.get("year") else m.get("title", "")
+                    files.append(("movies", f.get("path") or "%s/%s" % (m["path"], f["relativePath"]), m["path"], original_language(m), title, ""))
+        except Exception as e:
+            log.warning("audio tracks: %s", str(e)[:200])
+            problems.append(seerr_error_text(e, "Radarr"))
+    return [f for f in files if f[1].lower().endswith(AUDIO_EXT)], kept
+
+
+def audio_probe(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                          "stream=index,codec_type,codec_tag_string:stream_tags=language,title:stream_disposition=default,comment,visual_impaired:format=duration",
+                          "-of", "json", path], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+    if out.returncode:
+        raise RuntimeError("cannot read the file: " + out.stderr.strip()[-150:])
+    return json.loads(out.stdout)
+
+
+def audio_check(target, info, index):
+    """The changed file must hold the same streams (with the same codec tags), be as long, and have exactly the chosen
+    track as default."""
+    after = audio_probe(target)
+    length = lambda i: float(i.get("format", {}).get("duration") or 0)
+    tags = lambda i: [s.get("codec_tag_string") for s in i["streams"] if s.get("codec_type") in ("video", "audio")]
+    if (len(after["streams"]) != len(info["streams"]) or tags(after) != tags(info) or abs(length(after) - length(info)) >= 2
+            or [is_default(s) for s in audio_tracks(after)] != [i == index for i in range(len(audio_tracks(info)))]):
+        raise RuntimeError("the changed file did not check out (tracks, length or default track)")
+
+
+def dv_boxes(path):
+    """The Dolby Vision configuration boxes (dvcC, dvvC: type, version, profile, level, layers) of an MP4. ffmpeg drops
+    them unless told otherwise, so a copy is compared with its original."""
+    with open(path, "rb") as f:
+        while True:
+            head = f.read(8)
+            if len(head) < 8:
+                return []
+            size, used = int.from_bytes(head[:4], "big"), 8
+            if size == 1:  # a 64-bit size follows
+                size, used = int.from_bytes(f.read(8), "big"), 16
+            if head[4:] == b"moov":
+                body = f.read(size - used) if size else f.read()
+                return sorted(body[m.start():m.start() + 9] for m in re.finditer(rb"dv[cv]C", body))
+            if size < used:
+                return []
+            f.seek(size - used, 1)
+
+
+def mkv_flags(target, flags):
+    cmd = ["mkvpropedit", "-q", target]
+    for i, on in enumerate(flags):
+        cmd += ["--edit", "track:a%d" % (i + 1), "--set", "flag-default=%d" % on]
+    run = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3600)
+    if run.returncode > 1:  # 1 = warnings only
+        raise RuntimeError((run.stdout + run.stderr).strip()[-200:] or "mkvpropedit failed")
+
+
+def same_file(path, before):
+    """Still the file that was read: not moved, deleted, replaced, written to or newly linked."""
+    now = os.stat(path) if os.path.exists(path) else None
+    return bool(now) and (now.st_ino, now.st_size, now.st_mtime_ns, now.st_nlink) == (before.st_ino, before.st_size, before.st_mtime_ns, before.st_nlink)
+
+
+CHANGED_MEANWHILE = "the file changed while it was being worked on: left for the next run"
+
+
+def world_readable(path):
+    return bool(os.stat(path).st_mode & 0o004)
+
+
+def keep_owner(tmp, before):
+    """The copy that replaces a file belongs to whoever owned it. Where that is not allowed, it is used only if everyone
+    can read it."""
+    chown = getattr(os, "chown", None)
+    if chown:
+        try:
+            chown(tmp, before.st_uid, before.st_gid)
+        except OSError:
+            if not world_readable(tmp):
+                raise RuntimeError("cannot keep the file's owner, and the new copy would not be readable by everyone: left as it is") from None
+
+
+def sync_folder(folder):
+    """Make the rename itself durable. Not every system can open a folder; the file is already safe then."""
+    try:
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as e:
+        if os.name != "nt":
+            log.warning("audio tracks: could not flush the folder %s: %s", printable(folder), str(e)[:160])
+
+
+def audio_change(path, info, index, before, note_tmp, note_edit):
+    """Make audio track 'index' the default. 'before' is the file's stat from before it was read.
+    An MKV of its own is edited in place (a header edit); if it does not check out, the old flags are put back. An MP4, and
+    a file shared with a download (hard link), is changed as a copy that replaces it only once checked: the other name
+    keeps the old bytes."""
+    audio = audio_tracks(info)
+    mkv = path.lower().endswith(".mkv")
+    wanted = [i == index for i in range(len(audio))]
+    folder = os.path.dirname(path)
+    if mkv and before.st_nlink == 1:
+        note_edit(path)  # written down first: a kill in the middle of the edit is reported after the restart
+        if not same_file(path, before):
+            raise RuntimeError(CHANGED_MEANWHILE)
+        try:
+            mkv_flags(path, wanted)
+            audio_check(path, info, index)
+        except Exception:
+            try:
+                mkv_flags(path, [is_default(s) for s in audio])
+            except Exception as e:
+                log.warning("audio tracks: could not put the flags back on %s: %s", os.path.basename(path), str(e)[:160])
+            raise
+        return
+    if shutil.disk_usage(folder).free < before.st_size + AUDIO_SPARE:
+        raise RuntimeError("not enough free disk space for a copy: the file plus %d GB must be free" % (AUDIO_SPARE // 10 ** 9))
+    tmp = os.path.join(folder, AUDIO_TMP + os.path.splitext(path)[1].lower())
+    note_tmp(tmp)  # a restart in the middle removes it
+    try:
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+        if mkv:
+            shutil.copy2(path, tmp)
+            mkv_flags(tmp, wanted)
+        else:
+            cmd = ["ffmpeg", "-v", "error", "-y", "-i", path, "-map", "0", "-map_metadata", "0", "-c", "copy"]
+            for i in range(len(audio)):
+                cmd += ["-disposition:a:%d" % i, "+default" if i == index else "-default"]  # other flags stay
+            # unofficial: keeps the Dolby Vision box. mp4: for .m4v too, whose own muxer takes fewer codecs
+            cmd += ["-movflags", "+faststart", "-strict", "unofficial", "-f", "mp4", tmp]
+            run = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3600)
+            if run.returncode:
+                raise RuntimeError(run.stderr.strip()[-200:] or "ffmpeg failed")
+            if dv_boxes(tmp) != dv_boxes(path):
+                raise RuntimeError("Dolby Vision information would be lost in the copy: left as it is")
+        audio_check(tmp, info, index)
+        fd = os.open(tmp, os.O_RDWR)  # opened before the mode changes
+        try:
+            try:
+                shutil.copymode(path, tmp)
+            except OSError:
+                pass
+            keep_owner(tmp, before)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        with LOCK:  # no clean or restore in between
+            if not same_file(path, before):  # never written back over an upgrade, or where a file was moved away
+                raise RuntimeError(CHANGED_MEANWHILE)
+            os.replace(tmp, path)
+        sync_folder(folder)
+    finally:
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+
+
+def audio_plex(kept, preview, told, note):
+    """Plex applies the account's audio language over the file's default: set each show that keeps its original audio to
+    that language, once each. 'told' holds the shows already set; note(title, language) is called for each one set (or, in
+    a preview, to be set)."""
+    url, token = address_and_key("plexUrl", "plexToken")
+    if not (url and token and kept):
+        return
+    head = {"Accept": "application/json", "X-Plex-Token": token}
+    get = lambda path: json.loads(fetch(url + path, limit=200 * MB, headers=head, timeout=120))["MediaContainer"]
+    for section in get("/library/sections").get("Directory", []):
+        if section.get("type") != "show":
+            continue
+        for show in get("/library/sections/%s/all?includeGuids=1" % section["key"]).get("Metadata", []):
+            tvdb = {g.get("id", "").partition("//")[2] for g in show.get("Guid", []) if g.get("id", "").startswith("tvdb://")}
+            code = next((kept[t] for t in tvdb if t in kept), None)
+            if code and show["ratingKey"] not in told:
+                if not preview:
+                    fetch("%s/library/metadata/%s/prefs?audioLanguage=%s" % (url, urllib.parse.quote(str(show["ratingKey"])), LANGUAGES[code][1]), headers=head, method="PUT", timeout=60)
+                    told.append(show["ratingKey"])
+                note(show.get("title", ""), code)
+
+
+def audio_job(job, mode, how, only=None):
+    """One pass over everything Sonarr and Radarr know, or over the files in 'only' (ticked on the Languages page). Only new
+    or changed files are read (size, date and wanted language are remembered), so a restart in the middle costs nothing
+    already done. A preview changes nothing; it only remembers the tracks it read, for the Languages page."""
+    preview = mode == "preview"
+    state, seen = read_json("audio.json", {}), read_json("audio-seen.json", {})
+    tracks, choices = read_json("audio-tracks.json", {}), read_json("audio-choices.json", {})
+    prefs = settings()
+    history, failures, told = state.get("history", []), state.get("failures", {}), state.get("plex", [])
+    saved = [time.monotonic()]
+    stamp_now = lambda: datetime.datetime.now().strftime("%d %b %Y %H:%M")
+
+    def save(files=True):
+        if files:
+            write_json("audio-tracks.json", tracks)
+            saved[0] = time.monotonic()
+        if preview:
+            return
+        while len(failures) > 100:
+            del failures[next(iter(failures))]
+        del history[200:]
+        state.update(history=history, failures=failures, plex=told)
+        write_json("audio.json", state)
+        if files:
+            write_json("audio-seen.json", seen)
+
+    def note(name, value):
+        state[name] = value
+        save(files=False)
+
+    note_tmp = lambda path: note("tmp", os.path.relpath(path, DATA).replace(os.sep, "/"))
+
+    def listed(entry):
+        if len(job["items"]) < 500:
+            job["items"].append(entry)
+
+    def plex_note(title, code):
+        entry = {"lib": "tv", "title": title, "detail": "Plex audio preference", "file": "", "from": "", "to": LANGUAGES[code][0]}
+        job["changed"] += 1
+        if preview:
+            listed(entry)
+        else:
+            history.insert(0, dict(entry, when=stamp_now()))
+            save(files=False)
+
+    problems, status, changed_in = [], "done", set()
+    try:
+        if not preview:
+            state["running"] = how
+            save(files=False)
+        if only is None:
+            files, kept = audio_library(problems, prefs)
+        else:  # as the last scan listed them; arr_local still refuses a path outside the library
+            kept = {}
+            files = [(r["lib"], os.path.join(DATA, k).replace(os.sep, "/"), "", r["orig"], r["title"], r["detail"])
+                     for k, r in ((k, tracks[k]) for k in only if k in tracks)]
+        if problems and not files:
+            status = "failed"
+        job.update(total=len(files), msg="")
+        visited = set()
+        for lib, theirs, folder, orig, title, detail in files:
+            if job["stopping"] or (how == "schedule" and not settings()["audioDefault"]):  # Stop, or switched off
+                status = "stopped"
+                break
+            entry = {"lib": lib, "title": title, "detail": detail, "file": theirs.replace("\\", "/").rpartition("/")[2]}
+            key, changed = theirs, False
+            try:
+                path = arr_local(lib, theirs, folder)
+                key = os.path.relpath(path, DATA).replace(os.sep, "/")
+                try:
+                    before = os.stat(path)
+                except FileNotFoundError:
+                    tracks.pop(key, None)
+                    raise RuntimeError("not found in the library folder") from None
+                choice, want = choices.get(key), audio_want(orig, prefs)
+                wish = "%s/%s" % (choice, want) if choice else want   # a changed setting or choice reads the file again
+                at = "%d:%d" % (before.st_size, before.st_mtime_ns)
+                stamp = "%s:%s" % (at, wish)
+                if key in tracks:
+                    tracks[key].update(lib=lib, title=title, detail=detail, orig=orig)
+                if seen.get(key) != stamp or key not in tracks:
+                    # a file that was already handled, or that the cleaner itself just wrote, is not one still arriving
+                    if (not preview and time.time() - before.st_mtime < AUDIO_SETTLE
+                            and seen.get(key) != stamp and tracks.get(key, {}).get("ours") != at):
+                        job["waiting"] += 1
+                        continue
+                    info = audio_probe(path)
+                    tracks.setdefault(key, {}).update(lib=lib, title=title, detail=detail, orig=orig, audio=audio_kept(info))
+                    index = audio_pick(info, audio_target(audio_tracks(info), choice, want))
+                    if index is not None:
+                        audio = audio_tracks(info)
+                        old, new = (audio_lang(audio[i]) for i in (audio_current(audio), index))
+                        entry.update({"from": AUDIO_NAMES.get(old, old), "to": AUDIO_NAMES.get(new, new)})
+                        if preview:
+                            listed(entry)
+                        else:
+                            try:
+                                audio_change(path, info, index, before, note_tmp, lambda _: note("editing", dict(entry, path=key)))
+                            finally:
+                                if state.pop("editing", None):
+                                    save(files=False)
+                            state.pop("tmp", None)
+                            history.insert(0, dict(entry, when=stamp_now()))
+                            after = os.stat(path)
+                            at = "%d:%d" % (after.st_size, after.st_mtime_ns)
+                            stamp = "%s:%s" % (at, wish)
+                            tracks[key]["ours"] = at
+                            for i, s in enumerate(tracks[key]["audio"]):
+                                s["disposition"]["default"] = int(i == index)
+                            changed_in.add(lib)
+                            changed = True
+                        job["changed"] += 1
+                    seen[key] = stamp
+                failures.pop(key, None)
+            except Exception as e:  # one bad file must not stop the rest
+                job["failed"] += 1
+                log.warning("audio tracks failed for %s: %s", printable(entry["file"]), printable(str(e)[-200:]))
+                failures.pop(key, None)
+                failures[key] = dict(entry, when=stamp_now(), error=str(e)[-200:])
+                if preview:
+                    listed(dict(entry, error=str(e)[-200:]))
+            finally:
+                visited.add(key)
+                job["done"] += 1
+                if changed:
+                    seen_due = time.monotonic() - saved[0] > 5
+                    save(files=seen_due)
+                elif time.monotonic() - saved[0] > 5:
+                    save()
+        if only is None and not problems and status != "stopped":  # everything was listed and looked at: forget the files that are gone
+            for known in (failures, tracks):
+                for key in [k for k in known if k not in visited]:
+                    del known[key]
+        try:
+            if status != "stopped":
+                audio_plex(kept, preview, told, plex_note)
+        except Exception as e:
+            log.warning("audio tracks: Plex: %s", str(e)[:200])
+            problems.append("Plex did not answer, so no show preference was set")
+        if changed_in and settings()["plexAuto"] and secret("plexUrl") and secret("plexToken"):
+            for lib in sorted(changed_in):
+                plex_scan(lib)
+    except Exception as e:
+        log.exception("audio tracks problem")
+        status = "failed"
+        problems.append(str(e)[-200:])
+    finally:
+        try:
+            state.pop("running", None)
+            state.pop("tmp", None)
+            state.pop("editing", None)
+            save()
+        except OSError as e:
+            status = "failed"
+            problems.append("the config folder is not writable: %s" % e)
+        job.update(status=status, msg="; ".join(problems[:3]), finished=stamp_now())
+        log.info("audio tracks %s (%s): %d of %d checked, %d %s, %d failed, %d waiting", mode, how, job["done"], job["total"], job["changed"],
+                 "would change" if preview else "changed", job["failed"], job["waiting"])
+
+
+def start_audio(mode, how="run now", only=None, remember=None):
+    """Start a preview or a run in the background. One at a time. 'remember' is called once it is sure to start."""
+    preview = mode == "preview"
+    missing = [t for t in (("ffprobe",) if preview else ("ffprobe", "ffmpeg", "mkvpropedit")) if not shutil.which(t)]
+    if missing:
+        return {"done": 0, "errors": ["%s is not installed in this container" % ", ".join(missing)]}
+    if READ_ONLY and not preview:
+        return {"done": 0, "errors": ["preview mode: nothing was changed"]}
+    if only is None and not (arr_set("sonarr") or arr_set("radarr")):
+        return {"done": 0, "errors": ["Connect Sonarr or Radarr first (Settings > Connections): they say which language each title was made in"]}
+    with AUDIO_GUARD:
+        if AUDIO.get("status") == "running":
+            return {"done": 0, "errors": ["an audio track check is already running"]}
+        if remember:
+            remember()
+        AUDIO.clear()
+        AUDIO.update(status="running", mode=mode, how=how, msg="Reading Sonarr and Radarr" if only is None else "Starting", done=0, total=0, changed=0, failed=0,
+                     waiting=0, finished="", items=[], stopping=False)
+    threading.Thread(target=audio_job, args=(AUDIO, mode, how, only), daemon=True).start()
+    return {"done": 1, "errors": []}
+
+
+def start_default(ids, to):
+    """Make default, from the Languages page: remember the choice per file and run the audio job on just those files.
+    The page sends ids only; they are looked up in what the last scan listed."""
+    s = settings()
+    if not isinstance(ids, list) or to not in ("suggested", s["audioPreferred"], *s["audioKeep"]):
+        return {"done": 0, "errors": ["reload the page and try again"]}
+    tracks = read_json("audio-tracks.json", {})
+    known = {audio_id(k): k for k in tracks}
+    keys = list(dict.fromkeys(known[i] for i in ids if isinstance(i, str) and i in known))
+    if not keys:
+        return {"done": 0, "errors": ["those files are not in the list any more: reload the page"]}
+    fit = keys if to == "suggested" else [k for k in keys if audio_has(tracks[k]["audio"], to)]
+    if not fit:
+        return {"done": 0, "errors": ["no ticked file has a track in %s" % AUDIO_NAMES[to]]}
+
+    def remember():
+        choices = read_json("audio-choices.json", {})
+        for k in fit:
+            choices.pop(k, None)
+            if to != "suggested":
+                choices[k] = to
+        write_json("audio-choices.json", choices)
+
+    result = start_audio("run", "chosen", fit, remember)
+    if result["done"]:
+        result["skipped"] = len(keys) - len(fit)
+    return result
+
+
+def languages_view(view="fix", q="", offset=0):
+    """What the Languages page lists, from what the last scan read: no film is opened and no path goes to the browser."""
+    tracks, choices, s = read_json("audio-tracks.json", {}), read_json("audio-choices.json", {}), settings()
+    rows = []
+    for key, r in tracks.items():
+        audio, choice = r["audio"], choices.get(key)
+        want = audio_target(audio, choice, audio_want(r["orig"], s))
+        fix = audio_pick({"streams": audio}, want) is not None
+        names = [AUDIO_NAMES.get(audio_lang(t), audio_lang(t)) for t in audio]
+        missing = not audio_has(audio, want)
+        if not (fix or missing or len(set(names)) > 1):
+            continue
+        current = audio_current(audio)
+        if missing:
+            status = "no %s track" % AUDIO_NAMES[want]
+        elif not fix:
+            status = "correct"
+        elif audio_lang(audio[current]) in AUDIO_CODES[want]:
+            status = "two default tracks"
+        else:
+            status = "should be %s" % AUDIO_NAMES[want]
+        rows.append({"id": audio_id(key), "lib": r["lib"], "title": r["title"], "detail": r["detail"], "file": key.rpartition("/")[2],
+                     "tracks": [{"name": n, "default": i == current} for i, n in enumerate(names)],
+                     "has": [c for c in LANGUAGES if audio_has(audio, c)], "want": want, "choice": choice, "status": status, "fix": fix})
+    fixes = sum(r["fix"] for r in rows)
+    shown = [r for r in rows if (view == "all" or r["fix"]) and q.lower() in ("%s %s %s" % (r["title"], r["detail"], r["file"])).lower()]
+    shown.sort(key=lambda r: (r["title"].lower(), r["detail"], r["file"]))
+    offset = max(0, min(offset, (len(shown) - 1) // LANG_PAGE * LANG_PAGE))
+    return {"items": shown[offset:offset + LANG_PAGE], "fix": fixes, "all": len(rows), "total": len(shown), "offset": offset,
+            "limit": LANG_PAGE, "scanned": bool(tracks)}
+
+
+def stop_audio():
+    """Stop after the file in hand: the job looks before each one."""
+    with AUDIO_GUARD:
+        if AUDIO.get("status") != "running":
+            return {"done": 0, "errors": ["nothing is running"]}
+        AUDIO["stopping"] = True
+    return {"done": 1, "errors": []}
+
+
+def resume_audio():
+    """At start, after a restart in the middle of a run: remove its temp file and report a file that was being edited.
+    A scheduled run goes on (files already done are not read again); one started with Run now does not."""
+    state = read_json("audio.json", {})
+    how, tmp, editing = state.pop("running", None), state.pop("tmp", None), state.pop("editing", None)
+    if not (how or tmp or editing) or READ_ONLY:
+        return
+    if tmp and os.path.basename(tmp).startswith(AUDIO_TMP):
+        try:
+            os.remove(inside(DATA, tmp))
         except (OSError, ValueError):
             pass
-    log.info("delete for good: %d files%s", done, " older than %d days" % older_than_days if older_than_days else "")
-    return {"done": done, "errors": []}
+    if editing:
+        entry = {k: editing.get(k, "") for k in ("lib", "title", "detail", "file", "from", "to")}
+        entry.update(when=datetime.datetime.now().strftime("%d %b %Y %H:%M"),
+                     error="the cleaner was stopped while this file was being edited: check that it plays")
+        state["history"] = [entry] + state.get("history", [])[:199]
+        log.warning("audio tracks: stopped while editing %s", printable(str(editing.get("path", ""))))
+        seen = read_json("audio-seen.json", {})
+        if seen.pop(editing.get("path"), None) is not None:  # read it again next time
+            write_json("audio-seen.json", seen)
+    write_json("audio.json", state)
+    if how == "schedule" and settings()["audioDefault"]:
+        log.info("audio tracks: a scheduled run was stopped by a restart, going on: %s", json.dumps(start_audio("run", how)))
+
+
+def audio_view():
+    """What Settings > Audio language shows."""
+    s, state = settings(), read_json("audio.json", {})
+    return {"on": s["audioDefault"], "connected": {"sonarr": bool(arr_set("sonarr")), "radarr": bool(arr_set("radarr"))}, "readOnly": READ_ONLY,
+            "next": next_run(s["schedule"], datetime.datetime.now()).strftime("%a %d %b, %H:%M") if s["schedule"]["on"] else "",
+            "job": dict(AUDIO) or {"status": "idle"}, "history": state.get("history", []),
+            "failures": list(state.get("failures", {}).values())[::-1]}
 
 
 # --- optional built-in password login (only when no gate is set) ---------------
@@ -1584,7 +2316,7 @@ CLIENT_ERRORS = [0, 0]
 
 
 class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"  # keep the connection open: every reply states its length
+    protocol_version = "HTTP/1.0"  # one request per connection: an unread body must not become the next request
     timeout = 30  # seconds a socket read or write may stall; the work between them (scan, clean) is not limited
 
     def parse_request(self):
@@ -1677,6 +2409,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps(seerr_requests_view()))
         if url.path == "/api/clean-preview":  # read-only, so it is allowed in preview mode too
             return self.reply(200, json.dumps(clean_preview()))
+        if url.path == "/api/audio":
+            return self.reply(200, json.dumps(audio_view()))
+        if url.path == "/api/languages":
+            get = dict(urllib.parse.parse_qsl(url.query))
+            offset = get.get("offset", "")
+            return self.reply(200, json.dumps(languages_view(get.get("view", "fix"), get.get("q", ""),
+                                                             int(offset) if re.fullmatch("[0-9]{1,9}", offset) else 0)))
         if url.path == "/api/jobs":
             return self.reply(200, json.dumps(list(JOBS.values())[-5:]))
         if url.path == "/api/all":
@@ -1810,7 +2549,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, "{}")
         if self.path not in ("/api/clienterror",):
             log.info("%s asked %s", user, printable(self.path))
-        if READ_ONLY and self.path not in ("/api/ignore", "/api/unignore", "/api/secrets", "/api/seerr-test"):  # ignoring is a setting, not a file change
+        looks = ("/api/ignore", "/api/unignore", "/api/secrets", "/api/seerr-test", "/api/sonarr-test", "/api/radarr-test", "/api/audio-preview", "/api/audio-stop")
+        if READ_ONLY and self.path not in looks:  # ignoring is a setting, not a file change
             return self.reply(200, json.dumps({"done": 0, "errors": ["preview mode: nothing was changed"]}))
         try:
             self.act(json.loads(raw or b"{}"))
@@ -1833,6 +2573,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps(test_seerr(body)))
         if self.path == "/api/plex-test":
             return self.reply(200, json.dumps(test_plex(body)))
+        if self.path in ("/api/sonarr-test", "/api/radarr-test"):
+            return self.reply(200, json.dumps(test_arr("Sonarr" if "sonarr" in self.path else "Radarr", body)))
+        if self.path == "/api/audio-default":
+            body = body if isinstance(body, dict) else {}
+            return self.reply(200, json.dumps(start_default(body.get("ids"), body.get("to"))))
+        if self.path == "/api/audio-stop":
+            return self.reply(200, json.dumps(stop_audio()))
+        if self.path in ("/api/audio-preview", "/api/audio-run"):
+            return self.reply(200, json.dumps(start_audio("preview" if self.path.endswith("preview") else "run")))
         if self.path == "/api/seerr-retry":
             only = body.get("id")
             if "id" in body:
@@ -1862,8 +2611,11 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 return self.reply(200, json.dumps(restore(body.get("paths", []))))
         if self.path == "/api/delete":
+            paths = body.get("paths") if isinstance(body, dict) else None
+            if not isinstance(paths, list):  # never "everything" by default: a bin can fill while the page is open
+                return self.reply(200, json.dumps({"done": 0, "errors": ["reload the page and try again"]}))
             with LOCK:
-                return self.reply(200, json.dumps(delete_junk()))
+                return self.reply(200, json.dumps(delete_junk(paths=paths)))
         self.reply(404, "not found", "text/plain")
 
 
@@ -1875,5 +2627,6 @@ if __name__ == "__main__":
     threading.Thread(target=scheduler, daemon=True).start()
     threading.Thread(target=seerr_scheduler, daemon=True).start()
     load_auth()
+    resume_audio()
     log.info("start: gate %s, port %s, data %s, read-only %s, plex %s, schedule %s", ",".join(TRUSTED_GATE) or "-", PORT, DATA, READ_ONLY, bool(secret("plexUrl") and secret("plexToken")), settings()["schedule"]["on"])
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

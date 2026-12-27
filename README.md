@@ -21,7 +21,7 @@ It reads your folders directly, so none of these apps is required.
 | Plex | Asks Plex to rescan after changes and, by default, empties Plex's trash afterwards | Optional (address and token) |
 | Seerr | Posters, and once a day or on demand sends failed requests again | Optional (address and API key) |
 | Jellyfin | Folders only: there is no Jellyfin connection, so Jellyfin picks up changes on its own library scan | No connection |
-| Sonarr, Radarr | Folders only: no API connection. The duplicate ranking borrows their quality terms, and Organise gives loose films their own folder | No connection |
+| Sonarr, Radarr | Cleaning uses the folders only. Shows their [recycle bins](#radarr-and-sonarr-recycle-bin) on the Junk page. The duplicate ranking borrows their quality terms, and Organise gives loose films their own folder. For [Audio language](#default-audio-language) it reads each title's original language from them | Optional (address and API key) |
 
 **Check this before you clean, especially with Jellyfin.** `.nfo` files count as junk by default. If Jellyfin, Sonarr or Radarr writes metadata you want to keep in `.nfo` files, remove `.nfo` from the junk types in Settings first. Images also count as junk unless their name is a common poster or fanart name or matches the video's name, so some artwork (for example `landscape` or `clearlogo`, or Jellyfin trickplay images saved next to the media) is listed too. Add such names to "Never touch names containing".
 
@@ -34,6 +34,7 @@ It reads your folders directly, so none of these apps is required.
 - Organise: gives each loose film its own folder. It can also join a film split into parts (ffmpeg is in the image).
 - Settings: which file types count as junk, which cases are low risk, names never to touch.
 - Optional schedule that cleans low-risk files, daily or weekly.
+- Optional: sets the default audio track. By default Spanish originals play in Spanish and everything else in English; both are settings. The Languages page shows what needs fixing and lets you choose per file.
 
 ## Why does this exist?
 
@@ -58,12 +59,52 @@ Subtitles and videos of 50 MB or more are never junk.
 ## Can I get a file back?
 
 - A scan changes nothing.
-- Cleaning renames files into `_junk` on the same disk. Only **Delete for good** erases, after you type `DELETE`, or the optional "delete from Junk after N days" (off by default).
+- Cleaning renames files into `_junk` on the same disk. Only **Delete for good** erases, after you type `DELETE`, or the optional "delete from Junk after N days" (off by default; checked once a day, also when the schedule is off).
 - A scheduled run stops if it would move more files than your limit (2000 by default).
 - It only acts on files listed by a fresh scan, and no path can leave the library.
 - `READ_ONLY=1` refuses every change. Good for a first look.
 
 It is young software. Keep a backup or snapshots of anything you cannot replace.
+
+## Radarr and Sonarr recycle bin
+
+Radarr and Sonarr can keep what they delete or replace (an upgrade, for example) instead of erasing it. The Junk page then lists those files, with Restore and Delete for good. In each app: **Settings > Media Management** (show advanced) **> File Management**:
+
+| Setting | Radarr | Sonarr |
+|---|---|---|
+| Recycling Bin | `<data>/_recycle/radarr` | `<data>/_recycle/sonarr` |
+| Recycling Bin Cleanup | `7` (days) | `7` (days) |
+
+`<data>` is the folder that is `/data` in the cleaner, written as **that app** sees it. The bin must be that same folder on disk, the cleaner's user must be able to write there, and it should be on the same disk as your libraries.
+
+- Restore puts a file back in `TV_DIR` or `MOVIES_DIR`, in the same film or series folder. This assumes your film and series folders sit directly in those folders. Radarr and Sonarr notice it on their next library scan.
+- If the app binned two files of the same name, the later one is renamed (`Film_2.mkv`) and is restored under that name.
+- The apps erase old files themselves; the cleaner's "delete from Junk after N days" never touches their bins.
+- Files deleted from inside Plex do not go to a bin.
+
+## Default audio language
+
+The cleaner can make the right audio track the one that plays. **Settings > Audio language** holds the switch and two choices: the **Preferred language** (English unless you change it) and **Keep original audio for** (Spanish unless you change it). A title made in a language on that list plays in it; everything else plays in the preferred one. A change applies from the next scan. Connect Sonarr, Radarr or both first (Settings > Connections): they say which language each title was made in (Sonarr 4 or newer).
+
+- Only the "default" flag changes. No track is removed or re-encoded, and a file with no track in the wanted language is left as it is. A commentary or audio description track is not chosen while there is another one.
+- MKV files are edited in place (`mkvpropedit`). MP4 and M4V files are copied without re-encoding (`ffmpeg`), checked (same tracks and codec tags, same length, right default, Dolby Vision kept) and only then put in place. Other formats are skipped.
+- A copy is made only when the disk has the file's size plus 50 GB free. It keeps the file's owner; where that is not allowed, it is used only if everyone can read it.
+- A file shared with a download (hard link) is copied first: the download keeps the old bytes and goes on seeding, and the library copy now takes its own space.
+- On the **Languages** page (left menu), **Preview** lists what would change and touches nothing, and **Run now** does it. The switch in Settings (off by default) adds it to the scheduled clean, so turn the schedule on too.
+- **Stop** ends a run after the file in hand. Switching the setting off also stops a scheduled run.
+- The first pass reads the whole library and can take hours. After that only new or changed files are read. A restart does not lose what is done: a scheduled run goes on, one started with Run now waits for you. A file changed in the last 10 minutes waits for the next run.
+- With Plex connected, shows that keep their original audio also get their audio language preference set to that language (once each; `es-ES` for Spanish), because Plex applies your account's language over the file's default. Taking a language off the list does not undo this in Plex.
+- Sonarr and Radarr must either see the libraries under the same paths as the cleaner, or keep each film and series folder directly in `TV_DIR` and `MOVIES_DIR`.
+- `READ_ONLY=1` allows Preview only.
+
+**The Languages page** also shows the progress and **Stop**, what was changed or failed, and lists what a Preview or a run has read, without opening any file:
+
+- **Needs fixing** is what a run would change. **All with 2+ languages** also shows the files that are already right, and those without the wanted language ("no English track"), even with one track. `*` marks the track that plays by default.
+- Tick files and press **Make default**: Suggested, the preferred language or one of the kept ones. Only a language the file has can be chosen. The choice is remembered for that file and the automatic run keeps it; Suggested forgets it. If the file is later replaced by one without that language, the suggested one applies again.
+- It is the same job as Run now, with the same checks, one at a time, with progress and Stop.
+- The list is empty until the first Preview or Run now, also after an upgrade from 1.5.0: that pass reads each file once more.
+- A choice does not change Plex's own audio language preference. A Spanish-original show that you set to English may still play Spanish in Plex until you change it there.
+- The page offers the languages of your settings only; a choice made earlier for another language is kept until you pick Suggested.
 
 ## Which duplicate copy should I keep?
 
@@ -179,6 +220,7 @@ The server is one Python file using only the standard library; the page is plain
 
 ```bash
 python tests/test_app.py
+python tests/test_audio.py   # default audio track; ffmpeg and mkvpropedit are faked
 python tests/test_ui.py   # page tests; needs Playwright with Chromium, skips itself without it
 ```
 

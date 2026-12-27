@@ -13,7 +13,8 @@ function askKeep(s){   // Keep acts at once, unless some of the picks are hidden
 function askRestore(s){
  const hid=hiddenOf(s).length; if(!hid)return send('restore',{paths:s.map(f=>f.path)},'restored');
  modal('Restore '+nf(s.length,'file')+'?',sz(total(s))+' goes back to the library folders, including '+nf(hid,'file')+HIDDEN+'.','Restore','primary',()=>send('restore',{paths:s.map(f=>f.path)},'restored'))}
-function askDelete(){const all=inTab(); modal('Delete '+nf(all.length,'file')+' for good?','This deletes everything in Junk ('+nf(all.length,'file')+'), not only the titles you ticked. This frees '+sz(total(all))+' and cannot be undone.','Delete','danger',()=>{send('delete',{},'deleted')},'DELETE')}
+function askDelete(s){const l=s||inTab(), F=nf(l.length,'file'), hid=s?hiddenOf(s).length:0;   // s: the chosen files; without it, everything in Junk
+ modal('Delete '+F+' for good?',(s?'This deletes '+F+(hid?', including '+nf(hid,'file')+HIDDEN:'')+'.':'This deletes everything in Junk ('+F+'), not only the titles you ticked.')+' This frees '+sz(total(l))+' and cannot be undone.','Delete','danger',()=>{closeDrawer(); send('delete',{paths:l.map(f=>f.path)},'deleted')},'DELETE')}
 const failedOf=(paths,errs)=>new Set([...paths].filter(p=>errs.some(e=>e.startsWith(p+': '))));   // a path with ': ' in it still matches: by prefix, never by splitting the message
 async function send(what,body,verb){   // Move to Junk reports through the banner (busy line, then the Undo banner); the other calls through the toast
  const paths=new Set(body.paths||[]), mv=what==='quarantine', lib=tab, before=new Set(files.filter(f=>f.junked).map(f=>f.path));   // before: what was already in Junk
@@ -26,7 +27,7 @@ async function send(what,body,verb){   // Move to Junk reports through the banne
  const moved=files.filter(f=>!f.junked&&paths.has(f.path)&&!failed.has(f.path)), ok=[...paths].filter(p=>!failed.has(p));
  if(mv&&known)files.forEach(f=>{if(!f.junked&&paths.has(f.path)&&!failed.has(f.path)){SEL.remove([f.id]); f.junked=true; f.id='junk:'+f.path}});
  else if(what==='restore')mutate(f=>!(f.junked&&paths.has(f.path)&&!failed.has(f.path)));
- else if(what==='delete')mutate(f=>!f.junked);
+ else if(what==='delete')mutate(f=>!(f.junked&&paths.has(f.path)&&!failed.has(f.path)));
  SEL.reset(); if(tab==='tv'||tab==='movies')pickSafe();
  if(!mv)toast(msg?r.done+' '+verb+'. '+msg:nf(Number(r.done)||0,'file')+' '+verb);
  else if(known){if(UB.tok===tok)bannerShow({kind:'move',lib,paths:ok,files:done,asked:paths.size,size:total(moved),titles:new Set(moved.map(f=>f.group)).size,err:msg}); else bannerIdle(bid)}
