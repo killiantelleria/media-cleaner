@@ -87,10 +87,12 @@ Radarr and Sonarr can keep what they delete or replace (an upgrade, for example)
 **Settings > Audio language** makes the right audio track the one that plays: Spanish for titles made in Spanish, English for everything else. Connect Sonarr, Radarr or both first (Settings > Connections): they say which language each title was made in (Sonarr 4 or newer).
 
 - Only the "default" flag changes. No track is removed or re-encoded, and a file with no track in the wanted language is left as it is. A commentary or audio description track is not chosen while there is another one.
-- MKV files are edited in place (`mkvpropedit`). MP4 and M4V files are copied without re-encoding (`ffmpeg`), checked (same tracks, same length, right default) and only then put in place, so they need free space for one copy. Other formats are skipped.
+- MKV files are edited in place (`mkvpropedit`). MP4 and M4V files are copied without re-encoding (`ffmpeg`), checked (same tracks and codec tags, same length, right default, Dolby Vision kept) and only then put in place. Other formats are skipped.
+- A copy is made only when the disk has the file's size plus 50 GB free. It keeps the file's owner; where that is not allowed, it is used only if everyone can read it.
 - A file shared with a download (hard link) is copied first: the download keeps the old bytes and goes on seeding, and the library copy now takes its own space.
 - **Preview** lists what would change and touches nothing. **Run now** does it. The switch (off by default) adds it to the scheduled clean, so turn the schedule on too.
-- The first pass reads the whole library and can take hours. After that only new or changed files are read. A restart does not lose what is done, and a file changed in the last 10 minutes waits for the next run.
+- **Stop** ends a run after the file in hand. Switching the setting off also stops a scheduled run.
+- The first pass reads the whole library and can take hours. After that only new or changed files are read. A restart does not lose what is done: a scheduled run goes on, one started with Run now waits for you. A file changed in the last 10 minutes waits for the next run.
 - With Plex connected, Spanish-original shows also get their audio language preference set to Spanish (once each), because Plex applies your account's language over the file's default.
 - Sonarr and Radarr must either see the libraries under the same paths as the cleaner, or keep each film and series folder directly in `TV_DIR` and `MOVIES_DIR`.
 - `READ_ONLY=1` allows Preview only.

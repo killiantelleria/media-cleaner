@@ -1466,6 +1466,7 @@ AUDIO_NAMES = {"spa": "Spanish", "es": "Spanish", "esp": "Spanish", "eng": "Engl
 AUDIO_SKIP_TITLE = re.compile(r"comment|coment|descri|director|audio ?desc", re.I)   # commentary and audio description
 AUDIO_TMP = ".audiodefault-tmp"        # hidden: Plex, Sonarr and Radarr ignore it
 AUDIO_SETTLE = 600                     # a file changed in the last 10 minutes may still be arriving: next run
+AUDIO_SPARE = 50 * 10 ** 9             # a copy is made only with this much room to spare beyond the file itself
 AUDIO = {}                             # the running or last job
 AUDIO_GUARD = threading.Lock()
 
@@ -1573,7 +1574,7 @@ def audio_library(problems):
 
 def audio_probe(path):
     out = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
-                          "stream=index,codec_type:stream_tags=language,title:stream_disposition=default,comment,visual_impaired:format=duration",
+                          "stream=index,codec_type,codec_tag_string:stream_tags=language,title:stream_disposition=default,comment,visual_impaired:format=duration",
                           "-of", "json", path], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
     if out.returncode:
         raise RuntimeError("cannot read the file: " + out.stderr.strip()[-150:])
@@ -1581,12 +1582,33 @@ def audio_probe(path):
 
 
 def audio_check(target, info, index):
-    """The changed file must hold the same streams, be as long, and have exactly the chosen track as default."""
+    """The changed file must hold the same streams (with the same codec tags), be as long, and have exactly the chosen
+    track as default."""
     after = audio_probe(target)
     length = lambda i: float(i.get("format", {}).get("duration") or 0)
-    if (len(after["streams"]) != len(info["streams"]) or abs(length(after) - length(info)) >= 2
+    tags = lambda i: [s.get("codec_tag_string") for s in i["streams"] if s.get("codec_type") in ("video", "audio")]
+    if (len(after["streams"]) != len(info["streams"]) or tags(after) != tags(info) or abs(length(after) - length(info)) >= 2
             or [is_default(s) for s in audio_tracks(after)] != [i == index for i in range(len(audio_tracks(info)))]):
         raise RuntimeError("the changed file did not check out (tracks, length or default track)")
+
+
+def dv_boxes(path):
+    """The Dolby Vision configuration boxes (dvcC, dvvC: type, version, profile, level, layers) of an MP4. ffmpeg drops
+    them unless told otherwise, so a copy is compared with its original."""
+    with open(path, "rb") as f:
+        while True:
+            head = f.read(8)
+            if len(head) < 8:
+                return []
+            size, used = int.from_bytes(head[:4], "big"), 8
+            if size == 1:  # a 64-bit size follows
+                size, used = int.from_bytes(f.read(8), "big"), 16
+            if head[4:] == b"moov":
+                body = f.read(size - used) if size else f.read()
+                return sorted(body[m.start():m.start() + 9] for m in re.finditer(rb"dv[cv]C", body))
+            if size < used:
+                return []
+            f.seek(size - used, 1)
 
 
 def mkv_flags(target, flags):
@@ -1598,7 +1620,45 @@ def mkv_flags(target, flags):
         raise RuntimeError((run.stdout + run.stderr).strip()[-200:] or "mkvpropedit failed")
 
 
-def audio_change(path, info, index, before, note_tmp):
+def same_file(path, before):
+    """Still the file that was read: not moved, deleted, replaced, written to or newly linked."""
+    now = os.stat(path) if os.path.exists(path) else None
+    return bool(now) and (now.st_ino, now.st_size, now.st_mtime_ns, now.st_nlink) == (before.st_ino, before.st_size, before.st_mtime_ns, before.st_nlink)
+
+
+CHANGED_MEANWHILE = "the file changed while it was being worked on: left for the next run"
+
+
+def world_readable(path):
+    return bool(os.stat(path).st_mode & 0o004)
+
+
+def keep_owner(tmp, before):
+    """The copy that replaces a file belongs to whoever owned it. Where that is not allowed, it is used only if everyone
+    can read it."""
+    chown = getattr(os, "chown", None)
+    if chown:
+        try:
+            chown(tmp, before.st_uid, before.st_gid)
+        except OSError:
+            if not world_readable(tmp):
+                raise RuntimeError("cannot keep the file's owner, and the new copy would not be readable by everyone: left as it is") from None
+
+
+def sync_folder(folder):
+    """Make the rename itself durable. Not every system can open a folder; the file is already safe then."""
+    try:
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError as e:
+        if os.name != "nt":
+            log.warning("audio tracks: could not flush the folder %s: %s", printable(folder), str(e)[:160])
+
+
+def audio_change(path, info, index, before, note_tmp, note_edit):
     """Make audio track 'index' the default. 'before' is the file's stat from before it was read.
     An MKV of its own is edited in place (a header edit); if it does not check out, the old flags are put back. An MP4, and
     a file shared with a download (hard link), is changed as a copy that replaces it only once checked: the other name
@@ -1606,7 +1666,11 @@ def audio_change(path, info, index, before, note_tmp):
     audio = audio_tracks(info)
     mkv = path.lower().endswith(".mkv")
     wanted = [i == index for i in range(len(audio))]
+    folder = os.path.dirname(path)
     if mkv and before.st_nlink == 1:
+        note_edit(path)  # written down first: a kill in the middle of the edit is reported after the restart
+        if not same_file(path, before):
+            raise RuntimeError(CHANGED_MEANWHILE)
         try:
             mkv_flags(path, wanted)
             audio_check(path, info, index)
@@ -1617,7 +1681,9 @@ def audio_change(path, info, index, before, note_tmp):
                 log.warning("audio tracks: could not put the flags back on %s: %s", os.path.basename(path), str(e)[:160])
             raise
         return
-    tmp = os.path.join(os.path.dirname(path), AUDIO_TMP + os.path.splitext(path)[1].lower())
+    if shutil.disk_usage(folder).free < before.st_size + AUDIO_SPARE:
+        raise RuntimeError("not enough free disk space for a copy: the file plus %d GB must be free" % (AUDIO_SPARE // 10 ** 9))
+    tmp = os.path.join(folder, AUDIO_TMP + os.path.splitext(path)[1].lower())
     note_tmp(tmp)  # a restart in the middle removes it
     try:
         if os.path.lexists(tmp):
@@ -1629,19 +1695,29 @@ def audio_change(path, info, index, before, note_tmp):
             cmd = ["ffmpeg", "-v", "error", "-y", "-i", path, "-map", "0", "-map_metadata", "0", "-c", "copy"]
             for i in range(len(audio)):
                 cmd += ["-disposition:a:%d" % i, "+default" if i == index else "-default"]  # other flags stay
-            run = subprocess.run(cmd + ["-movflags", "+faststart", tmp], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3600)
+            # unofficial: keeps the Dolby Vision box. mp4: for .m4v too, whose own muxer takes fewer codecs
+            cmd += ["-movflags", "+faststart", "-strict", "unofficial", "-f", "mp4", tmp]
+            run = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3600)
             if run.returncode:
                 raise RuntimeError(run.stderr.strip()[-200:] or "ffmpeg failed")
+            if dv_boxes(tmp) != dv_boxes(path):
+                raise RuntimeError("Dolby Vision information would be lost in the copy: left as it is")
         audio_check(tmp, info, index)
+        fd = os.open(tmp, os.O_RDWR)  # opened before the mode changes
         try:
-            shutil.copymode(path, tmp)
-        except OSError:
-            pass
+            try:
+                shutil.copymode(path, tmp)
+            except OSError:
+                pass
+            keep_owner(tmp, before)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
         with LOCK:  # no clean or restore in between
-            now = os.stat(path) if os.path.exists(path) else None  # moved or deleted meanwhile: never written back
-            if not now or (now.st_ino, now.st_size, now.st_mtime_ns) != (before.st_ino, before.st_size, before.st_mtime_ns):
-                raise RuntimeError("the file changed while it was being worked on: left for the next run")
+            if not same_file(path, before):  # never written back over an upgrade, or where a file was moved away
+                raise RuntimeError(CHANGED_MEANWHILE)
             os.replace(tmp, path)
+        sync_folder(folder)
     finally:
         if os.path.lexists(tmp):
             os.remove(tmp)
@@ -1688,9 +1764,11 @@ def audio_job(job, mode, how):
             write_json("audio-seen.json", seen)
             saved[0] = time.monotonic()
 
-    def note_tmp(path):
-        state["tmp"] = os.path.relpath(path, DATA).replace(os.sep, "/")
+    def note(name, value):
+        state[name] = value
         save(files=False)
+
+    note_tmp = lambda path: note("tmp", os.path.relpath(path, DATA).replace(os.sep, "/"))
 
     def listed(entry):
         if len(job["items"]) < 500:
@@ -1716,6 +1794,9 @@ def audio_job(job, mode, how):
         job.update(total=len(files), msg="")
         visited = set()
         for lib, theirs, folder, want, title, detail in files:
+            if job["stopping"] or (how == "schedule" and not settings()["audioDefault"]):  # Stop, or switched off
+                status = "stopped"
+                break
             entry = {"lib": lib, "title": title, "detail": detail, "file": theirs.replace("\\", "/").rpartition("/")[2]}
             key, changed = theirs, False
             try:
@@ -1739,7 +1820,11 @@ def audio_job(job, mode, how):
                         if preview:
                             listed(entry)
                         else:
-                            audio_change(path, info, index, before, note_tmp)
+                            try:
+                                audio_change(path, info, index, before, note_tmp, lambda _: note("editing", dict(entry, path=key)))
+                            finally:
+                                if state.pop("editing", None):
+                                    save(files=False)
                             state.pop("tmp", None)
                             history.insert(0, dict(entry, when=stamp_now()))
                             after = os.stat(path)
@@ -1764,11 +1849,12 @@ def audio_job(job, mode, how):
                     save(files=seen_due)
                 elif time.monotonic() - saved[0] > 5:
                     save()
-        if not problems:  # everything was listed: forget the failures of files that are gone
+        if not problems and status != "stopped":  # everything was listed and looked at: forget the failures of files that are gone
             for key in [k for k in failures if k not in visited]:
                 del failures[key]
         try:
-            audio_plex(spanish, preview, told, plex_note)
+            if status != "stopped":
+                audio_plex(spanish, preview, told, plex_note)
         except Exception as e:
             log.warning("audio tracks: Plex: %s", str(e)[:200])
             problems.append("Plex did not answer, so no show preference was set")
@@ -1783,6 +1869,7 @@ def audio_job(job, mode, how):
         try:
             state.pop("running", None)
             state.pop("tmp", None)
+            state.pop("editing", None)
             save()
         except OSError as e:
             status = "failed"
@@ -1807,25 +1894,44 @@ def start_audio(mode, how="run now"):
             return {"done": 0, "errors": ["an audio track check is already running"]}
         AUDIO.clear()
         AUDIO.update(status="running", mode=mode, how=how, msg="Reading Sonarr and Radarr", done=0, total=0, changed=0, failed=0,
-                     waiting=0, finished="", items=[])
+                     waiting=0, finished="", items=[], stopping=False)
     threading.Thread(target=audio_job, args=(AUDIO, mode, how), daemon=True).start()
     return {"done": 1, "errors": []}
 
 
+def stop_audio():
+    """Stop after the file in hand: the job looks before each one."""
+    with AUDIO_GUARD:
+        if AUDIO.get("status") != "running":
+            return {"done": 0, "errors": ["nothing is running"]}
+        AUDIO["stopping"] = True
+    return {"done": 1, "errors": []}
+
+
 def resume_audio():
-    """At start: when a restart stopped a run, remove its temp file and go on. Files already done are not read again."""
+    """At start, after a restart in the middle of a run: remove its temp file and report a file that was being edited.
+    A scheduled run goes on (files already done are not read again); one started with Run now does not."""
     state = read_json("audio.json", {})
-    how, tmp = state.pop("running", None), state.pop("tmp", None)
-    if not (how or tmp) or READ_ONLY:
+    how, tmp, editing = state.pop("running", None), state.pop("tmp", None), state.pop("editing", None)
+    if not (how or tmp or editing) or READ_ONLY:
         return
     if tmp and os.path.basename(tmp).startswith(AUDIO_TMP):
         try:
             os.remove(inside(DATA, tmp))
         except (OSError, ValueError):
             pass
+    if editing:
+        entry = {k: editing.get(k, "") for k in ("lib", "title", "detail", "file", "from", "to")}
+        entry.update(when=datetime.datetime.now().strftime("%d %b %Y %H:%M"),
+                     error="the cleaner was stopped while this file was being edited: check that it plays")
+        state["history"] = [entry] + state.get("history", [])[:199]
+        log.warning("audio tracks: stopped while editing %s", printable(str(editing.get("path", ""))))
+        seen = read_json("audio-seen.json", {})
+        if seen.pop(editing.get("path"), None) is not None:  # read it again next time
+            write_json("audio-seen.json", seen)
     write_json("audio.json", state)
-    if how and (how != "schedule" or settings()["audioDefault"]):
-        log.info("audio tracks: a run was stopped by a restart, going on: %s", json.dumps(start_audio("run", how)))
+    if how == "schedule" and settings()["audioDefault"]:
+        log.info("audio tracks: a scheduled run was stopped by a restart, going on: %s", json.dumps(start_audio("run", how)))
 
 
 def audio_view():
@@ -2287,7 +2393,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, "{}")
         if self.path not in ("/api/clienterror",):
             log.info("%s asked %s", user, printable(self.path))
-        looks = ("/api/ignore", "/api/unignore", "/api/secrets", "/api/seerr-test", "/api/sonarr-test", "/api/radarr-test", "/api/audio-preview")
+        looks = ("/api/ignore", "/api/unignore", "/api/secrets", "/api/seerr-test", "/api/sonarr-test", "/api/radarr-test", "/api/audio-preview", "/api/audio-stop")
         if READ_ONLY and self.path not in looks:  # ignoring is a setting, not a file change
             return self.reply(200, json.dumps({"done": 0, "errors": ["preview mode: nothing was changed"]}))
         try:
@@ -2313,6 +2419,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps(test_plex(body)))
         if self.path in ("/api/sonarr-test", "/api/radarr-test"):
             return self.reply(200, json.dumps(test_arr("Sonarr" if "sonarr" in self.path else "Radarr", body)))
+        if self.path == "/api/audio-stop":
+            return self.reply(200, json.dumps(stop_audio()))
         if self.path in ("/api/audio-preview", "/api/audio-run"):
             return self.reply(200, json.dumps(start_audio("preview" if self.path.endswith("preview") else "run")))
         if self.path == "/api/seerr-retry":

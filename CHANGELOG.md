@@ -5,7 +5,7 @@ All notable changes to this project are listed here, in the style of [Keep a Cha
 ## [1.5.0] - 2026-12-27
 
 ### Added
-- Settings > Audio language: makes the right audio track the default, Spanish for titles made in Spanish and English for everything else. MKV, MP4 and M4V. No track is removed or re-encoded, a file without the wanted language is left alone, and a file shared with a download (hard link) is copied first so the download stays as it was. Preview lists what would change, Run now does it, and the switch (off by default) adds it to the scheduled clean. Only new or changed files are read after the first pass. See [docs/audio-language.md](docs/audio-language.md).
+- Settings > Audio language: makes the right audio track the default, Spanish for titles made in Spanish and English for everything else. MKV, MP4 and M4V. No track is removed or re-encoded, a file without the wanted language is left alone, and a file shared with a download (hard link) is copied first so the download stays as it was. A copy needs the file's size plus 50 GB free, and a Dolby Vision file is never written without its Dolby Vision information. Preview lists what would change, Run now does it, Stop ends it after the file in hand, and the switch (off by default) adds it to the scheduled clean. Only new or changed files are read after the first pass. See [docs/audio-language.md](docs/audio-language.md).
 - Spanish-original shows in Plex get their audio language preference set to Spanish, once each.
 - Sonarr and Radarr connections (address and API key) in Settings > Connections, or `SONARR_URL`, `SONARR_API_KEY`, `RADARR_URL` and `RADARR_API_KEY`. They are only read.
 
