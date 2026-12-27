@@ -1668,7 +1668,7 @@ CLIENT_ERRORS = [0, 0]
 
 
 class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"  # keep the connection open: every reply states its length
+    protocol_version = "HTTP/1.0"  # one request per connection: an unread body must not become the next request
     timeout = 30  # seconds a socket read or write may stall; the work between them (scan, clean) is not limited
 
     def parse_request(self):
