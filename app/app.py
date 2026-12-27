@@ -134,7 +134,7 @@ CATEGORIES = ("junk", "image", "sample", "folder", "extra", "other")  # "dup" an
 _UNUSED = ()  # "dup" is never low risk
 # Downloads: each rule has its own switch and limits. Only a rule listed here can ever act on its own.
 DL_RULES = {"stalled": {"on": True, "strikes": 3, "hours": 24}, "metadata": {"on": True, "strikes": 3, "hours": 24},
-            "failed": {"on": True, "strikes": 3, "hours": 24}, "slow": {"on": False, "strikes": 3, "kbps": 100}, "seeding": {"on": True}}
+            "failed": {"on": True, "strikes": 3, "hours": 24}, "slow": {"on": False, "strikes": 3, "kbps": 100}, "seeding": {"on": False}}
 DL_LIMITS = {"strikes": (3, 100), "hours": (1, 720), "kbps": (1, 1000000)}
 DEFAULTS = {
     "low": {"junk": True, "image": True, "sample": True, "folder": True, "extra": False, "other": False},
@@ -388,6 +388,12 @@ def run_auto(how, expect_deletes=None):
         entry = {"when": datetime.datetime.now().strftime("%d %b %Y %H:%M"), "how": how, "moved": 0, "deleted": 0, "note": ""}
         if READ_ONLY:
             entry["note"] = "preview mode: nothing was changed"
+            return entry
+        try:
+            ignored_book()
+        except DlError as e:   # what is kept is not known: nothing is moved or deleted
+            entry["note"] = "stopped: %s" % e
+            write_json("runs.json", [entry] + read_json("runs.json", [])[:19])
             return entry
         now = time.time()  # one cutoff for the check and the purge
         if how == "run now" and expect_deletes is not None and s["purgeDays"] and len(junk_older_than(s["purgeDays"], now)) > expect_deletes:
@@ -899,11 +905,26 @@ def junk_place(path):
     return JUNK, DATA, path
 
 
+def ignored_book():
+    """CONFIG/ignored.json: what is kept. No file = nothing is. One that cannot be read raises, so it is never written over
+    and nothing is removed on its own while it lasts."""
+    try:
+        with open(os.path.join(CONFIG, "ignored.json"), encoding="utf-8") as f:
+            book = json.load(f)
+        if isinstance(book, dict) and all(isinstance(v, dict) for v in book.values()):
+            return book
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        pass
+    raise DlError("the list of kept items (ignored.json) cannot be read: repair it in the settings folder")
+
+
 def ignore(library, paths, undo=False):
     """Keep these as they are: they vanish from every list. Stored in CONFIG/ignored.json.
     Downloads are kept by dl_ignore (same file, lib "downloads") and stopped being ignored here."""
     with LOCK:
-        book = read_json("ignored.json", {})
+        book = ignored_book()
         if undo:
             gone = [p for p in paths if p in book]
             for p in gone:
@@ -2134,6 +2155,7 @@ DL = {"queued": False, "checked": "", "error": "", "items": [], "summary": None}
 DL_ACTIVE = ("downloading", "stalledDL", "metaDL", "error")   # paused, queued, checking, moving and forced ones are never stalled or slow
 DL_BAD_EXT = (".exe", ".scr", ".bat", ".cmd", ".com", ".msi", ".lnk", ".vbs", ".js", ".ps1", ".jar", ".apk", ".arj", ".zipx")
 DL_MAX_REMOVE = 5                         # automatic removals in one check
+DL_SLOW_HOURS = 24                        # a slow download is only removed after being slow this long
 DL_LISTED_AFTER = 3600                    # a download stalled for less than this needs no attention yet
 ARRS = {"sonarr": {"id": "seriesId", "title": "series", "unit": "episodeId", "queue": "includeUnknownSeriesItems=true&includeSeries=true", "history": "includeSeries=true"},
         "radarr": {"id": "movieId", "title": "movie", "unit": "movieId", "queue": "includeUnknownMovieItems=true&includeMovie=true", "history": "includeMovie=true"}}
@@ -2295,25 +2317,38 @@ def dl_private(call, t):
 
 
 def dl_unwanted(call, h):
-    """The name of a program or script inside a download, or ''."""
+    """The name of a program or script inside a download, or ''. No answer is not 'none': DlError."""
     try:
-        for f in json.loads(call("torrents/files?hash=" + h)):
-            if os.path.splitext(str(f.get("name", "")))[1].lower() in DL_BAD_EXT:
-                return str(f["name"]).rpartition("/")[2]
+        names = [str(f["name"]) for f in json.loads(call("torrents/files?hash=" + h))]
     except Exception as e:
-        log.warning("downloads: files of a download not read: %s", str(e)[:160])
-    return ""
+        raise DlError(qbit_error(e)) from None
+    return next((n.rpartition("/")[2] for n in names if os.path.splitext(n)[1].lower() in DL_BAD_EXT), "")
+
+
+def dl_paths(torrents):
+    """hash -> where its files are. A magnet without its file list has none yet."""
+    return {h: str(t["content_path"]).replace("\\", "/").rstrip("/") for h, t in torrents.items()
+            if t.get("content_path") and t.get("state") not in ("metaDL", "forcedMetaDL")}
+
+
+def dl_shared(paths, h):
+    """Whether another download's files are at, inside or around this one's: removing this one with its data could take them."""
+    mine = paths.get(h)
+    return bool(mine) and any(k != h and (p == mine or p.startswith(mine + "/") or mine.startswith(p + "/")) for k, p in paths.items() if p)
+
+
+def dl_restart(memory, now):
+    """After a check that could not judge, or a gap between checks: nothing was watched, so strikes and both 24-hour
+    counts start again."""
+    for seen in memory.values():
+        seen.update(strikes=0, moved=now)
+        seen.pop("sample", None)
+        seen.pop("slow_since", None)
 
 
 def dl_kept():
     """The kept downloads and titles. An unreadable list stops the check: nothing that was kept may be removed."""
-    try:
-        with open(os.path.join(CONFIG, "ignored.json"), encoding="utf-8") as f:
-            return {k: v for k, v in json.load(f).items() if v.get("lib") == "downloads"}
-    except FileNotFoundError:
-        return {}
-    except Exception:
-        raise DlError("the list of kept items (ignored.json) cannot be read") from None
+    return {k: v for k, v in ignored_book().items() if v.get("lib") == "downloads"}
 
 
 def dl_keeping(book, t, titles, rule):
@@ -2353,21 +2388,21 @@ def dl_rows(snap, prefs, memory, book, now, scheduled):
             busy = call("transfer/speedLimitsMode").strip() == b"1" or (limit > 0 and (info.get("dl_info_speed") or 0) > 0.8 * limit)
         except Exception:
             busy = True
-    paths = [t.get("content_path") for t in snap["torrents"].values()]
+    paths = dl_paths(snap["torrents"])
     rows = []
     for h, t in snap["torrents"].items():
         recs, state = snap["queue"].get(h, []), str(t.get("state", ""))
         done, incomplete = int(t.get("completed") or 0), float(t.get("progress") or 0) < 1
         seen, progressed = memory.get(h), False
-        if seen is None:
-            moved = max(int(t.get("added_on") or 0), int(t.get("last_activity") or 0))
-            seen = memory[h] = {"done": done, "moved": moved if state in DL_ACTIVE and 0 < moved <= now else now, "rule": "", "strikes": 0}
+        if seen is None:   # 'since' is what is shown (qBittorrent's last activity), 'moved' only what the cleaner watched itself
+            since = max(int(t.get("added_on") or 0), int(t.get("last_activity") or 0))
+            seen = memory[h] = {"done": done, "moved": now, "since": since if state in DL_ACTIVE and 0 < since <= now else now, "rule": "", "strikes": 0}
         else:
             progressed = done > seen["done"]
             if progressed or state not in DL_ACTIVE:
-                seen["moved"] = now
+                seen["moved"] = seen["since"] = now
             seen["done"] = done
-        age = now - seen["moved"]
+        age, watched = now - seen.get("since", seen["moved"]), now - seen["moved"]
         speed, sample = None, seen.get("sample")
         if rules["slow"]["on"] and state == "downloading" and sample and now > sample[0]:   # the average since the last scheduled check
             speed = max(0, done - sample[1]) / (now - sample[0])
@@ -2376,7 +2411,8 @@ def dl_rows(snap, prefs, memory, book, now, scheduled):
 
         rule = ("blocked" if any(dl_blocked(r) for _, r in recs) else
                 "missing" if state == "missingFiles" else
-                "failed" if state == "error" or any(r.get("trackedDownloadState") in ("failed", "failedPending") or r.get("status") == "failed" for _, r in recs) else
+                "error" if state == "error" else   # disk full, lost mount: not the release's fault
+                "failed" if any(r.get("trackedDownloadState") in ("failed", "failedPending") or r.get("status") == "failed" for _, r in recs) else
                 "stalled" if incomplete and state == "stalledDL" else
                 "metadata" if incomplete and state == "metaDL" else
                 "slow" if incomplete and speed is not None and not busy and speed < rules["slow"]["kbps"] * 1024 else
@@ -2386,11 +2422,11 @@ def dl_rows(snap, prefs, memory, book, now, scheduled):
         if rule == "seeding":
             name, titles, imported = dl_history(snap["arrs"], h)
         unknown = bool(snap["arrs"]) and not titles and (bool(recs) or incomplete or rule == "seeding")
-        bad = dl_unwanted(call, h) if (incomplete or recs) and state != "metaDL" else ""
+        bad = dl_unwanted(call, h) if (incomplete or recs or rule == "seeding") and state != "metaDL" else ""
         if not rule:
             rule = "unwanted" if bad else "unknown" if unknown and age >= DL_LISTED_AFTER else ""
         private = dl_private(call, t) if rule in rules else bool(t.get("private", t.get("is_private")))
-        shared = bool(t.get("content_path")) and paths.count(t["content_path"]) > 1
+        shared = dl_shared(paths, h)
         by, held, keys = dl_keeping(book, t, titles, rule)
 
         why = ("" if rule not in rules else
@@ -2412,15 +2448,24 @@ def dl_rows(snap, prefs, memory, book, now, scheduled):
             seen["rule"] = rule
         elif held or (progressed and seen["rule"] != "slow"):
             seen["strikes"] = 0
-        due = bool(auto and scheduled and would and (rule == "seeding" or
-                   (seen["strikes"] >= rules[rule]["strikes"] and (rule == "slow" or age >= rules[rule]["hours"] * 3600))))
+        if not auto:
+            seen.pop("slow_since", None)
+        elif scheduled:
+            if rule == "slow":
+                seen.setdefault("slow_since", now)
+            else:
+                seen.pop("slow_since", None)
+        long_enough = rule == "seeding" or (would and seen["strikes"] >= rules[rule]["strikes"] and
+                                           (now - seen.get("slow_since", now) >= DL_SLOW_HOURS * 3600 if rule == "slow" else watched >= rules[rule]["hours"] * 3600))
+        due = bool(auto and scheduled and would and long_enough)
 
-        message = dl_message(recs) if rule in ("blocked", "failed") else ""
+        message = dl_message(recs) if rule in ("blocked", "failed", "error") else ""
         seeds = t.get("num_complete", -1)
         seeds = seeds if seeds is not None and seeds >= 0 else t.get("num_seeds") or 0
         problem = {"stalled": "stalled %s, %d seed%s" % (dl_age(age), seeds, "" if seeds == 1 else "s"),
                    "metadata": "stuck getting metadata %s" % dl_age(age),
                    "failed": "download failed" + (": " + message if message else ""),
+                   "error": "qBittorrent reports an error" + (": " + message if message else ""),
                    "slow": "slow, %d KB/s" % ((speed or 0) // 1024),
                    "blocked": "waiting to import" + (": " + message if message else ""),
                    "missing": "files are missing",
@@ -2494,9 +2539,8 @@ def dl_look(scheduled):
     book, snap = dl_kept(), dl_fetch()
     store = read_json("downloads.json", {})
     memory = store.get("torrents", {})
-    if scheduled and now - store.get("last", 0) > 3 * prefs["dlEvery"] * 60:   # strikes count checks in a row
-        for seen in memory.values():
-            seen["strikes"] = 0
+    if scheduled and now - store.get("last", 0) > 3 * prefs["dlEvery"] * 60:   # the app was down, or checks stopped
+        dl_restart(memory, now)
     rows = dl_rows(snap, prefs, memory, book, now, scheduled)
     store["torrents"] = {h: seen for h, seen in memory.items() if h in snap["torrents"]}
     if scheduled:
@@ -2524,9 +2568,8 @@ def dl_check(scheduled=False):
                 log.warning("downloads: nothing judged: %s", error)
             DL.update(error=error, items=[], summary=None)
             store = read_json("downloads.json", {})
-            if any(seen.get("strikes") for seen in store.get("torrents", {}).values()):
-                for seen in store["torrents"].values():   # an outage must not add up to a removal
-                    seen["strikes"] = 0
+            if store.get("torrents"):
+                dl_restart(store["torrents"], time.time())   # an outage must not add up to a removal
                 write_json("downloads.json", store)
         DL["checked"] = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -2636,12 +2679,13 @@ def dl_act(what, ids):
                             raise
                         snap["qbit"]("torrents/resume", {"hashes": h})
                     said = "resumed"
+                    dl_restart({h: s for h, s in store.get("torrents", {}).items() if h == t["hash"].lower()}, time.time())
                 elif by:
                     raise DlError("it has the keep tag in qBittorrent" if by == "tag" else "it is kept: press Stop ignoring first")
                 elif what == "search":
                     if not dl_titles(recs):
                         raise DlError("Sonarr and Radarr do not have it in their queue: use Remove, keep files")
-                    if t.get("content_path") and sum(x.get("content_path") == t["content_path"] for x in snap["torrents"].values()) > 1:
+                    if dl_shared(dl_paths(snap["torrents"]), h):
                         raise DlError("another download uses the same files: use Remove, keep files")
                     dl_search_again(snap, h)
                     said = "removed and blocked, search again"
@@ -2675,7 +2719,7 @@ def dl_ignore(ids, title, rules):
     done, errors, keys, quiet = 0, [], [], []
     said = {"rules": chosen, "cat": ", ".join(chosen) if chosen else "every rule"}
     with LOCK:
-        book = read_json("ignored.json", {})
+        book = ignored_book()
         for i in [i for i in ids if isinstance(i, str)]:
             if book.get(i, {}).get("lib") == "downloads":
                 book[i].update(said)

@@ -42,7 +42,7 @@ def fresh():
                          "seerrRetry": {"on": True, "time": "08:00"}, "dupGood": [720, 1080], "dupSource": True, "dupHevc": True, "dupSize": "smaller",
                          "audioDefault": False, "audioPreferred": "eng", "audioKeep": ["spa"],
                          "dlAuto": False, "dlEvery": 10, "dlPrivate": False, "dlRules": {"stalled": {"on": True, "strikes": 3, "hours": 24}, "metadata": {"on": True, "strikes": 3, "hours": 24},
-                         "failed": {"on": True, "strikes": 3, "hours": 24}, "slow": {"on": False, "strikes": 3, "kbps": 100}, "seeding": {"on": True}}}}
+                         "failed": {"on": True, "strikes": 3, "hours": 24}, "slow": {"on": False, "strikes": 3, "kbps": 100}, "seeding": {"on": False}}}}
 S = fresh()
 def tv_file(p, g, size, cat): return {"path": p, "group": g, "year": "", "folder": "S01", "name": "S01/" + p.split("/")[-1], "size": size, "cat": cat}
 

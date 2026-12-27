@@ -19,9 +19,10 @@ qBittorrent 4 and 5 are handled. In Sonarr and Radarr, leave **Redownload Failed
 |---|---|---|
 | Stalled | qBittorrent says stalled and not finished (listed after 1 hour) | yes |
 | Stuck getting metadata | a magnet link still without its file list (listed after 1 hour) | yes |
-| Download failed | qBittorrent shows an error, or Sonarr/Radarr mark it failed | yes, if not finished |
-| Slow | average speed below the limit between two checks | only if you turn the rule on |
-| Done seeding | stopped by qBittorrent's own ratio or seeding-time limit | yes, if all of it was imported |
+| Download failed | Sonarr or Radarr mark it failed | yes, if not finished |
+| qBittorrent error | disk full, missing folder and the like | never |
+| Slow | average speed below the limit between two checks | only if you turn the rule on, after 24 hours of it |
+| Done seeding | stopped by qBittorrent's own ratio or seeding-time limit | only if you turn the rule on, and all of it was imported |
 | Waiting to import | Sonarr or Radarr will not import it on their own | **never** |
 | Files are missing | qBittorrent cannot find the files | never |
 | Unwanted file | a program or script inside (`.exe`, `.scr`, `.bat`, `.js` and the like) | never |
@@ -59,9 +60,9 @@ A kept download cannot be removed with the buttons either: press Stop ignoring f
 
 | Rule | On by default | Limits |
 |---|---|---|
-| Stalled, metadata, failed | yes | 3 checks in a row **and** 24 hours without any progress |
-| Slow | no | below 100 KB/s for 3 checks in a row |
-| Done seeding | yes | qBittorrent's own limit |
+| Stalled, metadata, failed | yes | 3 checks in a row **and** 24 hours watched without any progress |
+| Slow | no | below 100 KB/s for 3 checks in a row and at least 24 hours |
+| Done seeding | no | qBittorrent's own limit |
 
 Then:
 
@@ -69,9 +70,11 @@ Then:
 - A done seeding download is removed with its downloaded files, only when the history of Sonarr or Radarr shows every grabbed item imported. The library copy stays.
 - **At most 5 removals per check.**
 - Private torrents are not removed unless you switch that on. When qBittorrent does not say whether a torrent is private, it counts as private (except a magnet that has not fetched its file list yet).
-- A download whose files another torrent also uses is not removed.
-- Any progress starts the count again. Switching automation off forgets the count.
-- **If anything is unwell, nothing is judged**: qBittorrent, Sonarr or Radarr not answering or answering in part, qBittorrent with no connection (VPN or internet down), or Sonarr/Radarr unable to reach their download client. The counts start again from zero.
+- A download whose files another torrent also uses (the same folder, or one inside the other) is not removed.
+- Any progress starts the count again. Switching automation off forgets the count of checks.
+- The 24 hours count only what the cleaner watched itself: they start again after a check that could not judge, after a gap between checks (the app was down), and when a download is paused or resumed. So nothing is removed in the first day.
+- **If anything is unwell, nothing is judged**: qBittorrent, Sonarr or Radarr not answering or answering in part, qBittorrent with no connection (VPN or internet down), its list of a download's files not answered, or Sonarr/Radarr unable to reach their download client. The counts start again from zero.
+- While `ignored.json` cannot be read, nothing is kept or unkept, the scheduled clean of the libraries does not run either, and nothing is removed on its own.
 - With automation off, the scheduled check changes nothing in qBittorrent, Sonarr or Radarr. `READ_ONLY=1` also refuses the buttons (Keep still works: it is a setting).
 
 "Check now" only looks: it never removes anything and never counts towards the 3 checks.

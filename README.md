@@ -112,7 +112,7 @@ The cleaner can make the right audio track the one that plays. **Settings > Audi
 
 With qBittorrent connected, the **Downloads** page lists what is stalled, stuck getting metadata, failed, waiting to import or done seeding, and says what automation would do about each. From there you can import, remove and search again, remove keeping the files, keep, or resume.
 
-Fixing things on its own is **off** until you switch it on in Settings > Downloads. It waits for 3 checks in a row and 24 hours without progress, removes at most 5 per check, leaves private torrents and everything you keep, never removes a download waiting to be imported, and judges nothing while qBittorrent, Sonarr, Radarr or the connection is unwell. See [docs/downloads.md](docs/downloads.md).
+Fixing things on its own is **off** until you switch it on in Settings > Downloads. It waits for 3 checks in a row and 24 hours watched without progress, removes at most 5 per check, leaves private torrents and everything you keep, never removes a download waiting to be imported, and judges nothing while qBittorrent, Sonarr, Radarr or the connection is unwell. See [docs/downloads.md](docs/downloads.md).
 
 ## Which duplicate copy should I keep?
 

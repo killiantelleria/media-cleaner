@@ -11,6 +11,9 @@ All notable changes to this project are listed here, in the style of [Keep a Cha
 - A qBittorrent connection in Settings > Connections, or `QBIT_URL`, `QBIT_USER` and `QBIT_PASSWORD`.
 - `GET /api/downloads` with a short summary (stalled, queued, waiting to import) for scripts.
 
+### Changed
+- A list of kept items (`ignored.json`) that cannot be read is no longer treated as empty: Keep refuses to write over it and the scheduled clean does not run.
+
 ### Upgrading
 Nothing changes until you connect qBittorrent. Once connected, it is read every 10 minutes; nothing is removed unless you press a button or switch automatic fixing on.
 

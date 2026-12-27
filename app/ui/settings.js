@@ -82,9 +82,9 @@ function downloadsTab(s,p){
  p.append(h('h3',{textContent:'What may be fixed'}),h('p',{className:'sub',textContent:'Stuck, failed and slow downloads are removed, their release is blocked and Sonarr or Radarr search again. At most 5 in one check. Never on its own: downloads waiting to be imported, programs or scripts, downloads Sonarr and Radarr do not know, and anything kept or tagged keep.'}));
  const limit=(rule,key,label)=>num(r[rule][key],v=>r[rule][key]=v,DL_RULE_NAMES[rule]+': '+label);
  const rule=(k,text)=>p.append(toggle(r[k].on,v=>r[k].on=v,DL_RULE_NAMES[k],text));
- for(const [k,text] of [['stalled','No one is sending data.'],['metadata','A magnet link that never gets its file list.'],['failed','qBittorrent or the app says the download failed.']]){
+ for(const [k,text] of [['stalled','No one is sending data.'],['metadata','A magnet link that never gets its file list.'],['failed','Sonarr or Radarr say the download failed. An error in qBittorrent itself (disk full, missing folder) is left to you.']]){
   rule(k,text); p.append(h('div',{className:'inline'},'After',limit(k,'strikes','checks in a row'),'checks in a row and',limit(k,'hours','hours without progress'),'hours without progress'))}
- rule('slow','Not counted while qBittorrent is throttled or its download limit is nearly used up.'); p.append(h('div',{className:'inline'},'Below',limit('slow','kbps','KB per second'),'KB/s on',limit('slow','strikes','checks in a row'),'checks in a row'));
+ rule('slow','Removed only after at least 24 hours of being slow. Not counted while qBittorrent is throttled or its download limit is nearly used up.'); p.append(h('div',{className:'inline'},'Below',limit('slow','kbps','KB per second'),'KB/s on',limit('slow','strikes','checks in a row'),'checks in a row'));
  rule('seeding','Removed with its downloaded files once qBittorrent\'s own ratio or time limit is met and Sonarr or Radarr have imported all of it.');
  const kept=ignoredList.filter(i=>i.lib==='downloads');
  p.append(h('h3',{textContent:'Kept (ignored) downloads and titles: '+kept.length}));
