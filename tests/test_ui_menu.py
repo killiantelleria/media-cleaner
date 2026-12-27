@@ -56,8 +56,8 @@ def t_r3_menu(b):   # replaces the 1.1.1 horizontal menu strip: on a phone the m
 
 def t_mcux3_2_ac1(b):   # the menu items, counts, Requests badge, disk meter and version at the foot
     p = open_page(b, 1280, **FIX); assert nav_labels(p) == LABELS, nav_labels(p)
-    assert nav_counts(p) == {"TV shows": "3", "Movies": "1", "Junk": "1", "Organise": None, "Requests": "2", "Settings": None}, nav_counts(p)
-    assert p.locator("#nav .nav svg").count() == 6 and p.locator("#nav .nav svg:not(:has(*))").count() == 0, "every item has a drawn icon"
+    assert nav_counts(p) == {"TV shows": "3", "Movies": "1", "Junk": "1", "Organise": None, "Languages": None, "Requests": "2", "Settings": None}, nav_counts(p)
+    assert p.locator("#nav .nav svg").count() == 7 and p.locator("#nav .nav svg:not(:has(*))").count() == 0, "every item has a drawn icon"
     assert p.locator("#nav small.badge").inner_text() == "2" and p.locator("#nav .nav:has-text('Requests') small.badge").count() == 1
     assert p.locator("#nav small:not(.badge)").count() == 3, "counts only on TV shows, Movies, Junk"
     foot = p.locator("#nav .mfoot"); assert foot.is_visible() and foot.locator(".meter i").count() == 1
@@ -77,7 +77,7 @@ def t_mcux3_2_ac2(b):   # the 72 px rail: remembered, labelled for assistive tec
     assert abs(box(p, "#nav")["width"] - 72) <= 1 and menu_w(p) == "72px", (box(p, "#nav"), menu_w(p))
     assert p.evaluate("localStorage.getItem('mc-menu')") == "rail" and p.get_by_role("button", name="Expand menu").get_attribute("title") == "Expand menu"   # MCUX121: the name follows the state
     assert p.evaluate("[...document.querySelectorAll('#nav .nav')].every(e=>e.querySelector('span').getClientRects().length===0)"), "labels hidden in the rail"
-    got = p.eval_on_selector_all("#nav .nav", "els=>els.map(e=>[e.getAttribute('aria-label')||'',e.title])"); assert len(got) == 6 and all(a and t for a, t in got), got
+    got = p.eval_on_selector_all("#nav .nav", "els=>els.map(e=>[e.getAttribute('aria-label')||'',e.title])"); assert len(got) == 7 and all(a and t for a, t in got), got
     assert [a.split(",")[0] for a, t in got] == LABELS and [t for a, t in got] == LABELS, got
     assert p.locator("#nav small.badge").is_visible() and p.locator("#nav small:not(.badge)").first.is_visible() is False, "counts fold away, the badge stays"
     m = box(p, "main"); assert m["x"] <= 73 and m["width"] >= 1280 - 73 - 1, m   # the page grows into the room
@@ -95,7 +95,7 @@ def t_mcux3_2_ac3(b):   # phone: off-canvas panel behind #menubtn, scrim, 44 px 
     def opened():
         mb.click(); p.wait_for_selector("#nav", state="visible"); p.wait_for_timeout(300); assert p.locator("#navscrim").is_visible() and mb.get_attribute("aria-expanded") == "true"
         bb = box(p, "#nav"); assert bb["x"] >= -1 and bb["x"] + bb["width"] < 390, bb
-        hs = p.eval_on_selector_all("#nav .nav", "els=>els.map(e=>e.getBoundingClientRect().height)"); assert len(hs) == 6 and min(hs) >= 43.5, hs
+        hs = p.eval_on_selector_all("#nav .nav", "els=>els.map(e=>e.getBoundingClientRect().height)"); assert len(hs) == 7 and min(hs) >= 43.5, hs
         assert p.evaluate("document.getElementById('nav').contains(document.activeElement)"), "focus moves into the panel"; assert no_h_scroll(p)
     def closed(why):
         p.wait_for_timeout(300); bb = box(p, "#nav"); assert bb["x"] + bb["width"] <= 1 and not p.locator("#navscrim").is_visible(), (why, bb)

@@ -2,6 +2,17 @@
 
 All notable changes to this project are listed here, in the style of [Keep a Changelog](https://keepachangelog.com).
 
+## [1.6.0] - 2026-12-27
+
+### Added
+- A Languages page in the main menu: each file's sound tracks and default, with "Needs fixing" and "All with 2+ languages" views, search and pages of 100. Tick files and "Make default" (Suggested, English or Spanish). A chosen language is remembered per file and the automatic run keeps it. It runs as the same audio job as Run now, with progress and Stop.
+
+### Changed
+- Preview and Run now remember the tracks they read (`audio-tracks.json` in the settings folder), for the Languages page. Preview still changes no file.
+
+### Upgrading
+The Languages page is empty until the next Preview or Run now, which reads each file once more.
+
 ## [1.5.0] - 2026-12-27
 
 ### Added

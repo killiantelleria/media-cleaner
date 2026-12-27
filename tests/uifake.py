@@ -4,7 +4,7 @@ A small FAKE server: it serves the page files (app/ui.html and app/ui/<name>.js|
 answers the /api/* calls with fixed JSON that follows the MC-UX-1 contract (seerr-requests, seerr.failed, version). No real app,
 no Seerr, no Plex, no secrets, no internet. Fixture overrides: open_page(b, w, tv=[...], movies=[...], junk=[...]).
 Navigation goes through goto(page, label), which opens the phone menu first when a visible #menubtn exists."""
-import datetime as dt, json, os, re, sys, threading, time, traceback
+import datetime as dt, json, os, re, sys, threading, time, traceback, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ThreadingHTTPServer.request_queue_size = 256   # the stdlib listen backlog is 5: on a loaded machine Chromium's parallel requests got ERR_CONNECTION_REFUSED and random tests failed
 HERE = os.path.dirname(os.path.abspath(__file__)); APP = os.path.join(HERE, "..", "app")
@@ -72,6 +72,11 @@ class Fake(BaseHTTPRequestHandler):
         if p == "/api/audio":
             if S["audioNext"]: S["audio"]["job"] = S["audioNext"].pop(0)   # one step of a running job per look
             return self.send(json.dumps(S["audio"]))
+        if p == "/api/languages":   # as app.py languages_view: a page of what the last scan read
+            get = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query)); rows = S.get("langRows", [])
+            shown = [r for r in rows if (get.get("view") == "all" or r["fix"]) and get.get("q", "").lower() in (r["title"] + " " + r["detail"]).lower()]
+            n = S.get("langLimit", 100); off = max(0, min(int(get.get("offset", 0)), (len(shown) - 1) // n * n))
+            return self.send(json.dumps({"items": shown[off:off + n], "fix": sum(r["fix"] for r in rows), "all": len(rows), "total": len(shown), "offset": off, "limit": n, "scanned": S.get("scanned", True)}))
         if p == "/api/log": return self.send("2026-12-19 08:00:00 INFO    start: port 8792\n2026-12-19 08:00:01 INFO    scan: tv 3 files", "text/plain")
         if p == "/api/split":
             items = [{"id": "a", "collection": "Coll", "film": "Alpha (2001)", "files": [{"from": "media/movies/Coll/Alpha.mkv"}], "size": 4 * 10**8, "blocked": ""}] if S.get("split") else []
@@ -100,6 +105,9 @@ class Fake(BaseHTTPRequestHandler):
         if self.path == "/api/audio-stop": S["audioNext"] = list(S.get("afterStop", []))
         if self.path in ("/api/sonarr-test", "/api/radarr-test"): return self.send(json.dumps({"done": 1, "version": "4.0.1", "errors": []}))
         if self.path in ("/api/audio-preview", "/api/audio-run") and S.get("audioError"): return self.send(json.dumps({"done": 0, "errors": [S["audioError"]]}))
+        if self.path == "/api/audio-default":
+            if S.get("audioDefaultError"): return self.send(json.dumps({"done": 0, "errors": [S["audioDefaultError"]]}))
+            return self.send(json.dumps({"done": 1, "errors": [], "skipped": 0}))
         if self.path == "/api/secrets" and S.get("secretsError"): return self.send(json.dumps({"done": 0, "errors": [S["secretsError"]]}))
         if self.path == "/api/plex-scan": return self.send(json.dumps({"done": 2, "errors": []}))
         if self.path == "/api/plex-test": return self.send(json.dumps({"libraries": 2, "errors": []}))
@@ -107,7 +115,7 @@ class Fake(BaseHTTPRequestHandler):
         self.send(json.dumps({"done": 1, "errors": []}))
 
 def posted(path): return [b for p, b in S["calls"] if p == path]
-LABELS = ["TV shows", "Movies", "Junk", "Organise", "Requests", "Settings"]
+LABELS = ["TV shows", "Movies", "Junk", "Organise", "Languages", "Requests", "Settings"]
 TABS = ["Cleaning", "Duplicates", "Audio language", "Connections", "Seerr retry", "Logs", "About"]
 TABBAR = ".tabs [role=tab]"
 

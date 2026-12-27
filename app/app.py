@@ -1462,13 +1462,16 @@ AUDIO_EXT = (".mkv", ".mp4", ".m4v")   # AVI has no default flag
 AUDIO_CODES = {"spa": ("spa", "es", "esp"), "eng": ("eng", "en")}
 AUDIO_NAMES = {"spa": "Spanish", "es": "Spanish", "esp": "Spanish", "eng": "English", "en": "English", "fre": "French", "fra": "French",
                "ger": "German", "deu": "German", "ita": "Italian", "por": "Portuguese", "jpn": "Japanese", "kor": "Korean",
-               "chi": "Chinese", "zho": "Chinese", "rus": "Russian", "und": "Unknown", "": "Unknown"}
+               "chi": "Chinese", "zho": "Chinese", "rus": "Russian", "hin": "Hindi", "tam": "Tamil", "tel": "Telugu", "ara": "Arabic", "tur": "Turkish",
+               "dut": "Dutch", "nld": "Dutch", "pol": "Polish", "swe": "Swedish", "nor": "Norwegian", "dan": "Danish", "fin": "Finnish", "tha": "Thai",
+               "cat": "Catalan", "und": "Unknown", "": "Unknown"}
 AUDIO_SKIP_TITLE = re.compile(r"comment|coment|descri|director|audio ?desc", re.I)   # commentary and audio description
 AUDIO_TMP = ".audiodefault-tmp"        # hidden: Plex, Sonarr and Radarr ignore it
 AUDIO_SETTLE = 600                     # a file changed in the last 10 minutes may still be arriving: next run
 AUDIO_SPARE = 50 * 10 ** 9             # a copy is made only with this much room to spare beyond the file itself
 AUDIO = {}                             # the running or last job
 AUDIO_GUARD = threading.Lock()
+LANG_PAGE = 100                          # rows of the Languages page sent at a time
 
 
 def arr_get(url, key, path, timeout=120):
@@ -1512,6 +1515,24 @@ def is_default(stream):
 def audio_current(audio):
     """The track that plays now: the first default one, else the first."""
     return next((i for i, s in enumerate(audio) if is_default(s)), 0)
+
+
+def audio_has(audio, code):
+    return any(audio_lang(s) in AUDIO_CODES[code] for s in audio)
+
+
+def audio_target(audio, choice, want):
+    """The language chosen on the Languages page while the file has it, else the suggested one."""
+    return choice if choice in AUDIO_CODES and audio_has(audio, choice) else want
+
+
+def audio_kept(info):
+    """What is remembered of a file's tracks: enough to list it, and for audio_pick to judge it without opening it."""
+    return [{"codec_type": "audio", "tags": s.get("tags", {}), "disposition": dict(s.get("disposition", {}))} for s in audio_tracks(info)]
+
+
+def audio_id(key):
+    return hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:24]
 
 
 def audio_pick(info, want):
@@ -1743,16 +1764,21 @@ def audio_plex(spanish, preview, told, note):
                 note(show.get("title", ""))
 
 
-def audio_job(job, mode, how):
-    """One pass over everything Sonarr and Radarr know. Only new or changed files are read (size, date and wanted language
-    are remembered), so a restart in the middle costs nothing already done. A preview writes nothing at all."""
+def audio_job(job, mode, how, only=None):
+    """One pass over everything Sonarr and Radarr know, or over the files in 'only' (ticked on the Languages page). Only new
+    or changed files are read (size, date and wanted language are remembered), so a restart in the middle costs nothing
+    already done. A preview changes nothing; it only remembers the tracks it read, for the Languages page."""
     preview = mode == "preview"
     state, seen = read_json("audio.json", {}), read_json("audio-seen.json", {})
+    tracks, choices = read_json("audio-tracks.json", {}), read_json("audio-choices.json", {})
     history, failures, told = state.get("history", []), state.get("failures", {}), state.get("plex", [])
     saved = [time.monotonic()]
     stamp_now = lambda: datetime.datetime.now().strftime("%d %b %Y %H:%M")
 
     def save(files=True):
+        if files:
+            write_json("audio-tracks.json", tracks)
+            saved[0] = time.monotonic()
         if preview:
             return
         while len(failures) > 100:
@@ -1762,7 +1788,6 @@ def audio_job(job, mode, how):
         write_json("audio.json", state)
         if files:
             write_json("audio-seen.json", seen)
-            saved[0] = time.monotonic()
 
     def note(name, value):
         state[name] = value
@@ -1788,7 +1813,12 @@ def audio_job(job, mode, how):
         if not preview:
             state["running"] = how
             save(files=False)
-        files, spanish = audio_library(problems)
+        if only is None:
+            files, spanish = audio_library(problems)
+        else:  # as the last scan listed them; arr_local still refuses a path outside the library
+            spanish = set()
+            files = [(r["lib"], os.path.join(DATA, k).replace(os.sep, "/"), "", r["want"], r["title"], r["detail"])
+                     for k, r in ((k, tracks[k]) for k in only if k in tracks)]
         if problems and not files:
             status = "failed"
         job.update(total=len(files), msg="")
@@ -1805,14 +1835,22 @@ def audio_job(job, mode, how):
                 try:
                     before = os.stat(path)
                 except FileNotFoundError:
+                    tracks.pop(key, None)
                     raise RuntimeError("not found in the library folder") from None
-                stamp = "%d:%d:%s" % (before.st_size, before.st_mtime_ns, want)
-                if seen.get(key) != stamp:
-                    if not preview and time.time() - before.st_mtime < AUDIO_SETTLE:
+                choice = choices.get(key)
+                at = "%d:%d" % (before.st_size, before.st_mtime_ns)
+                stamp = "%s:%s" % (at, choice or want)
+                if key in tracks:
+                    tracks[key].update(lib=lib, title=title, detail=detail, want=want)
+                if seen.get(key) != stamp or key not in tracks:
+                    # a file that was already handled, or that the cleaner itself just wrote, is not one still arriving
+                    if (not preview and time.time() - before.st_mtime < AUDIO_SETTLE
+                            and seen.get(key) != stamp and tracks.get(key, {}).get("ours") != at):
                         job["waiting"] += 1
                         continue
                     info = audio_probe(path)
-                    index = audio_pick(info, want)
+                    tracks.setdefault(key, {}).update(lib=lib, title=title, detail=detail, want=want, audio=audio_kept(info))
+                    index = audio_pick(info, audio_target(audio_tracks(info), choice, want))
                     if index is not None:
                         audio = audio_tracks(info)
                         old, new = (audio_lang(audio[i]) for i in (audio_current(audio), index))
@@ -1828,7 +1866,11 @@ def audio_job(job, mode, how):
                             state.pop("tmp", None)
                             history.insert(0, dict(entry, when=stamp_now()))
                             after = os.stat(path)
-                            stamp = "%d:%d:%s" % (after.st_size, after.st_mtime_ns, want)
+                            at = "%d:%d" % (after.st_size, after.st_mtime_ns)
+                            stamp = "%s:%s" % (at, choice or want)
+                            tracks[key]["ours"] = at
+                            for i, s in enumerate(tracks[key]["audio"]):
+                                s["disposition"]["default"] = int(i == index)
                             changed_in.add(lib)
                             changed = True
                         job["changed"] += 1
@@ -1849,9 +1891,10 @@ def audio_job(job, mode, how):
                     save(files=seen_due)
                 elif time.monotonic() - saved[0] > 5:
                     save()
-        if not problems and status != "stopped":  # everything was listed and looked at: forget the failures of files that are gone
-            for key in [k for k in failures if k not in visited]:
-                del failures[key]
+        if only is None and not problems and status != "stopped":  # everything was listed and looked at: forget the files that are gone
+            for known in (failures, tracks):
+                for key in [k for k in known if k not in visited]:
+                    del known[key]
         try:
             if status != "stopped":
                 audio_plex(spanish, preview, told, plex_note)
@@ -1879,24 +1922,86 @@ def audio_job(job, mode, how):
                  "would change" if preview else "changed", job["failed"], job["waiting"])
 
 
-def start_audio(mode, how="run now"):
-    """Start a preview or a run in the background. One at a time."""
+def start_audio(mode, how="run now", only=None, remember=None):
+    """Start a preview or a run in the background. One at a time. 'remember' is called once it is sure to start."""
     preview = mode == "preview"
     missing = [t for t in (("ffprobe",) if preview else ("ffprobe", "ffmpeg", "mkvpropedit")) if not shutil.which(t)]
     if missing:
         return {"done": 0, "errors": ["%s is not installed in this container" % ", ".join(missing)]}
     if READ_ONLY and not preview:
         return {"done": 0, "errors": ["preview mode: nothing was changed"]}
-    if not (arr_set("sonarr") or arr_set("radarr")):
+    if only is None and not (arr_set("sonarr") or arr_set("radarr")):
         return {"done": 0, "errors": ["Connect Sonarr or Radarr first (Settings > Connections): they say which language each title was made in"]}
     with AUDIO_GUARD:
         if AUDIO.get("status") == "running":
             return {"done": 0, "errors": ["an audio track check is already running"]}
+        if remember:
+            remember()
         AUDIO.clear()
-        AUDIO.update(status="running", mode=mode, how=how, msg="Reading Sonarr and Radarr", done=0, total=0, changed=0, failed=0,
+        AUDIO.update(status="running", mode=mode, how=how, msg="Reading Sonarr and Radarr" if only is None else "Starting", done=0, total=0, changed=0, failed=0,
                      waiting=0, finished="", items=[], stopping=False)
-    threading.Thread(target=audio_job, args=(AUDIO, mode, how), daemon=True).start()
+    threading.Thread(target=audio_job, args=(AUDIO, mode, how, only), daemon=True).start()
     return {"done": 1, "errors": []}
+
+
+def start_default(ids, to):
+    """Make default, from the Languages page: remember the choice per file and run the audio job on just those files.
+    The page sends ids only; they are looked up in what the last scan listed."""
+    if not isinstance(ids, list) or to not in ("suggested", *AUDIO_CODES):
+        return {"done": 0, "errors": ["reload the page and try again"]}
+    tracks = read_json("audio-tracks.json", {})
+    known = {audio_id(k): k for k in tracks}
+    keys = list(dict.fromkeys(known[i] for i in ids if isinstance(i, str) and i in known))
+    if not keys:
+        return {"done": 0, "errors": ["those files are not in the list any more: reload the page"]}
+    fit = keys if to == "suggested" else [k for k in keys if audio_has(tracks[k]["audio"], to)]
+    if not fit:
+        return {"done": 0, "errors": ["no ticked file has a track in %s" % AUDIO_NAMES[to]]}
+
+    def remember():
+        choices = read_json("audio-choices.json", {})
+        for k in fit:
+            choices.pop(k, None)
+            if to != "suggested":
+                choices[k] = to
+        write_json("audio-choices.json", choices)
+
+    result = start_audio("run", "chosen", fit, remember)
+    if result["done"]:
+        result["skipped"] = len(keys) - len(fit)
+    return result
+
+
+def languages_view(view="fix", q="", offset=0):
+    """What the Languages page lists, from what the last scan read: no film is opened and no path goes to the browser."""
+    tracks, choices = read_json("audio-tracks.json", {}), read_json("audio-choices.json", {})
+    rows = []
+    for key, r in tracks.items():
+        audio, choice = r["audio"], choices.get(key)
+        want = audio_target(audio, choice, r["want"])
+        fix = audio_pick({"streams": audio}, want) is not None
+        names = [AUDIO_NAMES.get(audio_lang(s), audio_lang(s)) for s in audio]
+        missing = not audio_has(audio, want)
+        if not (fix or missing or len(set(names)) > 1):
+            continue
+        current = audio_current(audio)
+        if missing:
+            status = "no %s track" % AUDIO_NAMES[want]
+        elif not fix:
+            status = "correct"
+        elif audio_lang(audio[current]) in AUDIO_CODES[want]:
+            status = "two default tracks"
+        else:
+            status = "should be %s" % AUDIO_NAMES[want]
+        rows.append({"id": audio_id(key), "lib": r["lib"], "title": r["title"], "detail": r["detail"], "file": key.rpartition("/")[2],
+                     "tracks": [{"name": n, "default": i == current} for i, n in enumerate(names)],
+                     "has": [c for c in AUDIO_CODES if audio_has(audio, c)], "want": want, "choice": choice, "status": status, "fix": fix})
+    fixes = sum(r["fix"] for r in rows)
+    shown = [r for r in rows if (view == "all" or r["fix"]) and q.lower() in ("%s %s %s" % (r["title"], r["detail"], r["file"])).lower()]
+    shown.sort(key=lambda r: (r["title"].lower(), r["detail"], r["file"]))
+    offset = max(0, min(offset, (len(shown) - 1) // LANG_PAGE * LANG_PAGE))
+    return {"items": shown[offset:offset + LANG_PAGE], "fix": fixes, "all": len(rows), "total": len(shown), "offset": offset,
+            "limit": LANG_PAGE, "scanned": bool(tracks)}
 
 
 def stop_audio():
@@ -2260,6 +2365,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps(clean_preview()))
         if url.path == "/api/audio":
             return self.reply(200, json.dumps(audio_view()))
+        if url.path == "/api/languages":
+            get = dict(urllib.parse.parse_qsl(url.query))
+            offset = get.get("offset", "")
+            return self.reply(200, json.dumps(languages_view(get.get("view", "fix"), get.get("q", ""),
+                                                             int(offset) if re.fullmatch("[0-9]{1,9}", offset) else 0)))
         if url.path == "/api/jobs":
             return self.reply(200, json.dumps(list(JOBS.values())[-5:]))
         if url.path == "/api/all":
@@ -2419,6 +2529,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps(test_plex(body)))
         if self.path in ("/api/sonarr-test", "/api/radarr-test"):
             return self.reply(200, json.dumps(test_arr("Sonarr" if "sonarr" in self.path else "Radarr", body)))
+        if self.path == "/api/audio-default":
+            body = body if isinstance(body, dict) else {}
+            return self.reply(200, json.dumps(start_default(body.get("ids"), body.get("to"))))
         if self.path == "/api/audio-stop":
             return self.reply(200, json.dumps(stop_audio()))
         if self.path in ("/api/audio-preview", "/api/audio-run"):

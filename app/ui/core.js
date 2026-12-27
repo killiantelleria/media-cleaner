@@ -31,7 +31,7 @@ function go(t){
 const PAGES={};   // tab -> {render}: tv and movies use the library renderer below; junk.js, organise.js, requests.js and settings.js add their own
 function renderLibrary(){$('bar').className='bar'; $('bar').style.display=''; renderHead(); renderBanner(); renderStrip(); renderFilters(); renderGrid(viewGroups()); renderBar(); renderDrawer()}
 PAGES.tv={render:renderLibrary}; PAGES.movies={render:renderLibrary};
-function render(){renderNav(); document.querySelector('.search').hidden=!LIBS.includes(tab); return PAGES[tab].render()}
+function render(){renderNav(); document.querySelector('.search').hidden=!LIBS.includes(tab)&&tab!=='languages'; return PAGES[tab].render()}
 let mOpener=null;   // the control that opened the dialog: it gets the focus back on Cancel, Esc and OK
 function closeModal(back=true){const m=$('modal'); if(!m.classList.contains('show'))return; m.classList.remove('show'); const o=mOpener; mOpener=null; if(m.contains(document.activeElement))document.activeElement.blur(); if(!back)return;
  if(o&&o.isConnected&&!o.disabled)o.focus(); else if(LIBS.includes(tab)&&typeof kBack==='function')kBack(); if(document.activeElement===document.body||!document.activeElement){const mn=$('main'); mn.tabIndex=-1; mn.focus({preventScroll:true})}}   // the opener is gone or off: the grid, else the page
@@ -53,7 +53,7 @@ async function load(silent){
  Object.keys(prefs.low).forEach(k=>CATS[k][1]=prefs.low[k]?1:0);
  ['tv','movies'].forEach(lib=>{const seen=new Set(); d[lib].forEach(f=>{if(seen.has(f.path))return; seen.add(f.path); files.push({...f,id:f.path,lib,junked:false})})});
  d.junk.forEach(f=>files.push({...f,id:'junk:'+f.path,junked:f.junked||true}));   // junked: the day the server stamped (a string, read by the drawer and the Junk page), true when it has none
- if(silent){const ids=new Set(files.map(f=>f.id)); SEL.remove([...picked].filter(i=>!ids.has(i)))} else {SEL.reset(); if(tab==='tv'||tab==='movies')pickSafe()}
+ if(silent){const ids=new Set(files.map(f=>f.id)); if(tab!=='languages')SEL.remove([...picked].filter(i=>!ids.has(i)))} else {SEL.reset(); if(tab==='tv'||tab==='movies')pickSafe()}
  render()}
 new ResizeObserver(()=>document.documentElement.style.setProperty('--barh',$('bar').offsetHeight+'px')).observe($('bar'));
 const mutate=fn=>{const keep=files.filter(fn); files.length=0; files.push(...keep)};

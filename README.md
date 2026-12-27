@@ -34,7 +34,7 @@ It reads your folders directly, so none of these apps is required.
 - Organise: gives each loose film its own folder. It can also join a film split into parts (ffmpeg is in the image).
 - Settings: which file types count as junk, which cases are low risk, names never to touch.
 - Optional schedule that cleans low-risk files, daily or weekly.
-- Optional: makes Spanish the default audio track for Spanish originals and English for everything else.
+- Optional: makes Spanish the default audio track for Spanish originals and English for everything else. The Languages page shows what needs fixing and lets you choose per file.
 
 ## Why does this exist?
 
@@ -96,6 +96,14 @@ Radarr and Sonarr can keep what they delete or replace (an upgrade, for example)
 - With Plex connected, Spanish-original shows also get their audio language preference set to Spanish (once each), because Plex applies your account's language over the file's default.
 - Sonarr and Radarr must either see the libraries under the same paths as the cleaner, or keep each film and series folder directly in `TV_DIR` and `MOVIES_DIR`.
 - `READ_ONLY=1` allows Preview only.
+
+**The Languages page** (left menu) lists what a Preview or a run has read, without opening any file:
+
+- **Needs fixing** is what a run would change. **All with 2+ languages** also shows the files that are already right, and those without the wanted language ("no English track"), even with one track. `*` marks the track that plays by default.
+- Tick files and press **Make default**: Suggested, English or Spanish. Only a language the file has can be chosen. The choice is remembered for that file and the automatic run keeps it; Suggested forgets it. If the file is later replaced by one without that language, the suggested one applies again.
+- It is the same job as Run now, with the same checks, one at a time, with progress and Stop.
+- The list is empty until the first Preview or Run now, also after an upgrade from 1.5.0: that pass reads each file once more.
+- A choice does not change Plex's own audio language preference. A Spanish-original show that you set to English may still play Spanish in Plex until you change it there.
 
 ## Which duplicate copy should I keep?
 

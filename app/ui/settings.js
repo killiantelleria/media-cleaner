@@ -102,6 +102,14 @@ function connectionsTab(s,p){
  else p.append(toggle(s.plexAuto,v=>s.plexAuto=v,'Tell Plex to rescan after every change','After a join, a move into folders, or cleaning videos.'),
   toggle(s.plexTrash,v=>s.plexTrash=v,'Also empty Plex\'s trash after the rescan','Joined parts and cleaned copies stop showing as Unavailable. Only entries whose file is gone are removed; anything with a file on disk stays, with its watched marks.'),
   h('p',{className:'sub',textContent:'To rescan right now, use the Update Plex button at the top of the page.'}))}
+function audioSummary(j,failed='see below'){const n=(x,one,many)=>x+' '+(x===1?one:many), tail=j.msg?' '+j.msg+'.':'';
+  if(j.status==='running'&&j.stopping)return 'Stopping after the current file...';
+  if(j.status==='stopped')return j.mode==='preview'?'Preview stopped: '+j.changed+' would change so far. Nothing was touched.':'Stopped: '+j.changed+' changed, '+j.done+' of '+n(j.total,'file','files')+' looked at.'+(j.failed?' '+j.failed+' could not be changed ('+failed+').':'')+tail;
+  if(j.status==='running')return !j.total?(j.msg||'Starting')+'...':j.mode==='preview'?'Checking '+j.done+' of '+j.total+' files, '+j.changed+' would change...':'Working: '+j.done+' of '+j.total+' files, '+j.changed+' changed...';
+  if(j.status==='failed')return 'It did not finish.'+tail;
+  if(j.status!=='done')return 'Preview lists what would change and touches nothing.';
+  if(j.mode==='preview')return 'Preview: '+j.changed+' would change, out of '+n(j.total,'file','files')+'. Nothing was touched.'+(j.failed?' '+j.failed+' could not be read.':'')+tail;
+  return 'Finished '+j.finished+': '+j.changed+' changed, '+n(j.total,'file','files')+' looked at.'+(j.failed?' '+j.failed+' could not be changed ('+failed+').':'')+(j.waiting?' '+n(j.waiting,'file','files')+' changed in the last 10 minutes '+(j.waiting===1?'waits':'wait')+' for the next run.':'')+tail}
 // Audio language: the switch is a setting (saved with the Save bar); Preview and Run now start a job the page then follows.
 let auTimer=null;
 function audioTab(s,p){
@@ -116,16 +124,8 @@ function audioTab(s,p){
  p.append(h('h3',{textContent:'Preview or run'}),h('div',{className:'inline'},preview,run,stop),state,meter,would,h('h3',{textContent:'Recently changed'}),none,recent);
  const name=e=>e.title+(e.detail?', '+e.detail:'');
  const line=(e,text,flag)=>{const t=h('div',{},h('b',{textContent:name(e)})); if(flag)t.append(h('span',{className:'risk',textContent:flag})); t.append(h('small',{textContent:text})); return h('div',{className:'opt'},t)};
- const summary=j=>{const n=(x,one,many)=>x+' '+(x===1?one:many), tail=j.msg?' '+j.msg+'.':'';
-  if(j.status==='running'&&j.stopping)return 'Stopping after the current file...';
-  if(j.status==='stopped')return j.mode==='preview'?'Preview stopped: '+j.changed+' would change so far. Nothing was touched.':'Stopped: '+j.changed+' changed, '+j.done+' of '+n(j.total,'file','files')+' looked at.'+(j.failed?' '+j.failed+' could not be changed (see below).':'')+tail;
-  if(j.status==='running')return !j.total?(j.msg||'Starting')+'...':j.mode==='preview'?'Checking '+j.done+' of '+j.total+' files, '+j.changed+' would change...':'Working: '+j.done+' of '+j.total+' files, '+j.changed+' changed...';
-  if(j.status==='failed')return 'It did not finish.'+tail;
-  if(j.status!=='done')return 'Preview lists what would change and touches nothing.';
-  if(j.mode==='preview')return 'Preview: '+j.changed+' would change, out of '+n(j.total,'file','files')+'. Nothing was touched.'+(j.failed?' '+j.failed+' could not be read.':'')+tail;
-  return 'Finished '+j.finished+': '+j.changed+' changed, '+n(j.total,'file','files')+' looked at.'+(j.failed?' '+j.failed+' could not be changed (see below).':'')+(j.waiting?' '+n(j.waiting,'file','files')+' changed in the last 10 minutes '+(j.waiting===1?'waits':'wait')+' for the next run.':'')+tail};
  const draw=d=>{const j=d.job, busy=j.status==='running', items=j.mode==='preview'&&(j.status==='done'||j.status==='stopped')?j.items||[]:[];
-  preview.disabled=busy||!set; run.disabled=busy||!set||readOnly; stop.disabled=!busy||!!j.stopping; state.textContent=summary(j);
+  preview.disabled=busy||!set; run.disabled=busy||!set||readOnly; stop.disabled=!busy||!!j.stopping; state.textContent=audioSummary(j);
   meter.hidden=!busy; if(busy&&j.total){meter.max=j.total; meter.value=j.done}else meter.removeAttribute('value');
   would.replaceChildren(...items.map(e=>line(e,e.error||(e.from?e.from+' → '+e.to:'Set to '+e.to),e.error?'failed':'')));
   if(items.length&&j.changed+j.failed>items.length)would.append(h('div',{className:'opt'},h('small',{textContent:'And '+(j.changed+j.failed-items.length)+' more.'})));

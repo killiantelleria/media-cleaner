@@ -21,4 +21,12 @@ Checked on 2026-12-27 with a single web search; the projects below were not trie
 - A copy needs the file's size plus 50 GB free. It gets the old owner and mode and is flushed to disk before it replaces the file, the folder after.
 - `ffmpeg` drops the Dolby Vision box (`dvcC`, `dvvC`) from MP4 without `-strict unofficial`. With it the box was kept in a test on ffmpeg 9.1; each copy is also compared with its original, and a copy that lost or changed the box is thrown away.
 - Paths come from Sonarr and Radarr and are refused when they lead outside `TV_DIR` or `MOVIES_DIR`.
-- State is kept in the settings folder: `audio-seen.json` (size, date and wanted language per file) and `audio.json` (history, failures, Plex shows already set).
+- State is kept in the settings folder: `audio-seen.json` (size, date and wanted language per file), `audio.json` (history, failures, Plex shows already set), `audio-tracks.json` (each file's tracks, as last read) and `audio-choices.json` (the languages chosen per file).
+
+## The Languages page
+
+- It is built from `audio-tracks.json` only, so opening it reads no film and asks Sonarr and Radarr nothing. A file that changed since the last scan shows its old tracks until the next one.
+- The browser gets an id per file (a hash of its path inside the data folder), never a path. Make default looks the ids up in the scanned list, and each path goes through the same library check as Sonarr's and Radarr's.
+- Make default runs the audio job on the ticked files only: the same change and verification code, one job at a time. It asks Sonarr and Radarr nothing and does not forget old failures.
+- The 10-minute wait for a file that may still be arriving does not apply to a file the cleaner itself last wrote or already handled.
+- Not handled: Plex's per-show audio preference is not changed by a choice.

@@ -467,6 +467,97 @@ for which in ("sonarr", "radarr"):
     r = call(which + "-test", {})[1]; assert r["done"] == 1 and r["version"] == "4.0.1", r
     r = call(which + "-test", {which + "Url": BASE, which + "Key": "wrong"})[1]; assert r["done"] == 0 and "401" in r["errors"][0] and "wrong" not in r["errors"][0], r
     r = call(which + "-test", {which + "Url": "http://127.0.0.1:1"})[1]; assert r["done"] == 0 and r["errors"], "a saved key never goes to another address"
+# --- the Languages page: what a scan read is kept, so the page never probes ---------------------------------------
+def rows(view="all", q="", offset=0): return app.languages_view(view, q, offset)
+def line(v): return [(i["title"], i["detail"], i["status"]) for i in v["items"]]
+def library():
+    reset()
+    series(1, "Home Show", "English", "S01/Home Show S01E01.mkv", "S01/Home Show S01E02.mkv", "S01/Home Show S01E03.mkv", "S01/Home Show S01E04.mkv")
+    series(2, "Casa", "Spanish", "S01/Casa S01E01.mp4")
+    movie("Film", "French", "Film.mkv")
+    mk(ENG + "Home Show S01E01.mkv", a("eng", True), a("hin")); mk(ENG + "Home Show S01E02.mkv", a("spa", True), a("eng"))
+    mk(ENG + "Home Show S01E03.mkv", a("spa", True)); mk(ENG + "Home Show S01E04.mkv", a("eng", True))   # E04: one right track, not listed
+    mk(SPA + "Casa S01E01.mp4", a("spa", True), a("por")); mk("media/movies/Film (2000)/Film.mkv", a("fre", True), a("eng"))
+library(); v = rows(); assert v["scanned"] is False and v["items"] == [] and v["fix"] == v["all"] == 0, v
+go("preview"); del CALLS[:], GETS[:]; v = rows()
+assert v["scanned"] is True and (v["fix"], v["all"], v["total"]) == (2, 5, 5), v
+assert line(v) == [("Casa", "S01E01", "correct"), ("Film (2000)", "", "should be English"), ("Home Show", "S01E01", "correct"), ("Home Show", "S01E02", "should be English"), ("Home Show", "S01E03", "no English track")], line(v)
+assert v["items"][0]["tracks"] == [{"name": "Spanish", "default": True}, {"name": "Portuguese", "default": False}] and v["items"][0]["has"] == ["spa"] and v["items"][2]["tracks"][1]["name"] == "Hindi", v["items"]
+assert [i[:2] for i in line(rows("fix"))] == [("Film (2000)", ""), ("Home Show", "S01E02")] and rows("fix")["total"] == 2
+assert line(rows(q="casa s01")) == [("Casa", "S01E01", "correct")] and rows(q="casa")["all"] == 5 and rows(q="e02", view="fix")["total"] == 1
+assert not CALLS and not GETS, "opening the page reads no film and asks Sonarr nothing"
+assert d not in json.dumps(v) and "media/" not in json.dumps(v), "no path goes to the browser"
+assert not os.path.exists(os.path.join(app.CONFIG, "audio.json")) and not os.path.exists(os.path.join(app.CONFIG, "audio-seen.json"))
+ids = {(i["title"], i["detail"]): i["id"] for i in v["items"]}
+app.LANG_PAGE = 2; assert [len(rows(offset=o)["items"]) for o in (0, 2, 4)] == [2, 2, 1] and rows(offset=4)["total"] == 5 and rows(offset=99)["offset"] == 4, rows(offset=99); app.LANG_PAGE = 100
+
+# state from 1.5.0 has no track data: read once more, then not again
+library(); go(); os.remove(os.path.join(app.CONFIG, "audio-tracks.json")); assert not rows()["scanned"]
+del CALLS[:]; go(); assert {c[0] for c in CALLS} == {"ffprobe"} and len(CALLS) == 6 and rows()["all"] == 5 and rows()["fix"] == 0, (CALLS, rows())
+del CALLS[:]; go(); go("preview"); assert not CALLS, CALLS
+
+# --- Make default: a choice per file, the same job and the same safety code ----------------------------------------
+library(); go("preview"); ids = {(i["title"], i["detail"]): i["id"] for i in rows()["items"]}
+E2, CASA, E3 = ids[("Home Show", "S01E02")], ids[("Casa", "S01E01")], ids[("Home Show", "S01E03")]
+def choose(to, *which):
+    r = app.start_default(list(which), to)
+    if r["done"]: wait_done()
+    return r
+del CALLS[:], GETS[:]; r = choose("spa", E2, CASA)
+assert r == {"done": 1, "errors": [], "skipped": 0} and not GETS, (r, GETS)
+job = dict(app.AUDIO); assert (job["status"], job["how"], job["total"], job["done"], job["changed"]) == ("done", "chosen", 2, 2, 0), job
+assert defaults(ENG + "Home Show S01E02.mkv") == [1, 0] and defaults(ENG + "Home Show S01E01.mkv") == [1, 0] and defaults("media/movies/Film (2000)/Film.mkv") == [1, 0], "only the ticked files"
+item = {i["id"]: i for i in rows()["items"]}[E2]; assert (item["choice"], item["status"], item["fix"]) == ("spa", "correct", False), item
+assert go()["changed"] == 1 and defaults(ENG + "Home Show S01E02.mkv") == [1, 0], "the run respects the choice (only the film changed)"
+# English on the same file, then Suggested clears it
+del CALLS[:]; assert choose("eng", E2)["done"] == 1 and defaults(ENG + "Home Show S01E02.mkv") == [0, 1] and ("mkvpropedit", "Home Show S01E02.mkv") in CALLS
+assert app.audio_view()["history"][0]["to"] == "English" and {i["id"]: i for i in rows()["items"]}[E2]["choice"] == "eng"
+assert choose("spa", E2)["done"] == 1 and defaults(ENG + "Home Show S01E02.mkv") == [1, 0], "a file the cleaner itself just wrote does not wait the 10 minutes"
+assert choose("suggested", E2)["done"] == 1 and defaults(ENG + "Home Show S01E02.mkv") == [0, 1] and app.read_json("audio-choices.json", {}) == {"media/tv/Casa/S01/Casa S01E01.mp4": "spa"}
+# only tracks the file has
+r = choose("eng", CASA, E3); assert r["done"] == 0 and "English" in r["errors"][0] and "media/tv/Home Show/S01/Home Show S01E03.mkv" not in app.read_json("audio-choices.json", {}), r
+r = choose("eng", CASA, E2); assert r == {"done": 1, "errors": [], "skipped": 1}, r
+# the automatic run goes back to the suggested language when the chosen one is gone from the file
+app.write_json("audio-choices.json", {"media/tv/Home Show/S01/Home Show S01E02.mkv": "spa"}); mk(ENG + "Home Show S01E02.mkv", a("fre", True), a("eng"), duration=300.0)
+go(); assert defaults(ENG + "Home Show S01E02.mkv") == [0, 1]
+# refused: nothing is written
+before = app.read_json("audio-choices.json", {})
+for bad in ((["nope"], "eng"), ([], "eng"), ([E2], "fre"), ("x", "eng"), ([1], "eng")):
+    r = app.start_default(*bad); assert r["done"] == 0 and r["errors"], (bad, r)
+app.READ_ONLY = True; r = app.start_default([E2], "eng"); assert r["errors"] == ["preview mode: nothing was changed"], r; app.READ_ONLY = False
+mk(SPA + "Casa S01E01.mp4", a("por", True), a("spa"))
+gate = threading.Event(); DURING.append(lambda: gate.wait(10)); assert app.start_default([CASA], "suggested")["done"] == 1
+assert "already running" in app.start_default([E2], "eng")["errors"][0]; gate.set(); wait_done()
+assert "media/tv/Home Show/S01/Home Show S01E02.mkv" in before and app.read_json("audio-choices.json", {}).get("media/tv/Home Show/S01/Home Show S01E02.mkv") == "spa", "a refused start saves nothing"
+# Stop ends it after the file in hand
+library(); go("preview"); every = [i["id"] for i in rows()["items"]]; gate = threading.Event(); EDITING.append(lambda: gate.wait(10))
+assert app.start_default(every, "suggested")["done"] == 1
+for _ in range(1000):
+    if any(c[0] != "ffprobe" for c in CALLS): break
+    time.sleep(0.01)
+assert app.stop_audio()["done"] == 1; gate.set(); job = wait_done(); assert job["status"] == "stopped" and job["changed"] == 1 and job["total"] == 5, job
+# a kept entry that points outside the library is refused by the same guard as Sonarr's paths
+library(); os.makedirs(os.path.join(d, "outside"), exist_ok=True); mk("outside/x.mkv", a("spa", True), a("eng")); held_bytes = raw("outside/x.mkv")
+for key in ("outside/x.mkv", "media/tv/../../outside/x.mkv"):
+    app.write_json("audio-tracks.json", {key: {"lib": "tv", "title": "X", "detail": "", "want": "eng", "audio": [a("spa", True), a("eng")]}})
+    r = choose("eng", rows()["items"][0]["id"]); assert app.AUDIO["failed"] == 1 and app.AUDIO["changed"] == 0 and raw("outside/x.mkv") == held_bytes, (key, app.AUDIO)
+# a file Sonarr no longer lists, or that is gone, leaves the list; its failures are not forgotten by a chosen-files job
+library(); go("preview"); os.remove(os.path.join(d, ENG, "Home Show S01E01.mkv")); del MOVIES[:]; go("preview")
+assert [(i["title"], i["detail"]) for i in rows()["items"]] == [("Casa", "S01E01"), ("Home Show", "S01E02"), ("Home Show", "S01E03")], rows()
+app.write_json("audio.json", {"failures": {"media/tv/other.mkv": {"file": "other.mkv", "error": "old"}}}); choose("suggested", rows()["items"][0]["id"])
+assert [f["file"] for f in app.audio_view()["failures"]] == ["other.mkv"], app.audio_view()
+
+# --- the API of the page -------------------------------------------------------------------------------------------
+library(); go("preview")
+code, v = call("languages?view=fix&q=&offset=0"); assert code == 200 and v["fix"] == 2 and len(v["items"]) == 2 and set(v) == {"items", "fix", "all", "total", "offset", "limit", "scanned"}, v
+assert call("languages?view=all&q=casa&offset=x")[1]["total"] == 1 and call("languages")[1]["total"] == 2
+body = {"ids": [v["items"][0]["id"]], "to": "eng"}
+assert call("languages", user=None)[0] == 401 and call("audio-default", body, user=None)[0] == 401 and call("audio-default", body, csrf=False)[0] == 403
+app.READ_ONLY = True; assert call("audio-default", body)[1] == {"done": 0, "errors": ["preview mode: nothing was changed"]}; app.READ_ONLY = False
+assert call("audio-default", {"ids": "x"})[1]["done"] == 0 and call("audio-default", [1])[1]["done"] == 0
+assert call("audio-default", body)[1] == {"done": 1, "errors": [], "skipped": 0}; wait_done()
+assert defaults("media/movies/Film (2000)/Film.mkv") == [0, 1] and call("languages")[1]["fix"] == 1
+
 web.shutdown(); srv.shutdown()
 shutil.rmtree(d, ignore_errors=True)
 print("audio tests passed")
