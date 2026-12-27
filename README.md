@@ -84,6 +84,8 @@ Radarr and Sonarr can keep what they delete or replace (an upgrade, for example)
 
 ## Default audio language
 
+![The Languages page, with invented titles](docs/languages.png)
+
 The cleaner can make the right audio track the one that plays. **Settings > Audio language** holds the switch and two choices: the **Preferred language** (English unless you change it) and **Keep original audio for** (Spanish unless you change it). A title made in a language on that list plays in it; everything else plays in the preferred one. A change applies from the next scan. Connect Sonarr, Radarr or both first (Settings > Connections): they say which language each title was made in (Sonarr 4 or newer).
 
 - Only the "default" flag changes. No track is removed or re-encoded, and a file with no track in the wanted language is left as it is. A commentary or audio description track is not chosen while there is another one.
