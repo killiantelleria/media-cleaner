@@ -21,7 +21,7 @@ It reads your folders directly, so none of these apps is required.
 | Plex | Asks Plex to rescan after changes and, by default, empties Plex's trash afterwards | Optional (address and token) |
 | Seerr | Posters, and once a day or on demand sends failed requests again | Optional (address and API key) |
 | Jellyfin | Folders only: there is no Jellyfin connection, so Jellyfin picks up changes on its own library scan | No connection |
-| Sonarr, Radarr | Folders only: no API connection. Shows their [recycle bins](#radarr-and-sonarr-recycle-bin) on the Junk page. The duplicate ranking borrows their quality terms, and Organise gives loose films their own folder | No connection |
+| Sonarr, Radarr | Cleaning uses the folders only. Shows their [recycle bins](#radarr-and-sonarr-recycle-bin) on the Junk page. The duplicate ranking borrows their quality terms, and Organise gives loose films their own folder. For [Audio language](#default-audio-language) it reads each title's original language from them | Optional (address and API key) |
 
 **Check this before you clean, especially with Jellyfin.** `.nfo` files count as junk by default. If Jellyfin, Sonarr or Radarr writes metadata you want to keep in `.nfo` files, remove `.nfo` from the junk types in Settings first. Images also count as junk unless their name is a common poster or fanart name or matches the video's name, so some artwork (for example `landscape` or `clearlogo`, or Jellyfin trickplay images saved next to the media) is listed too. Add such names to "Never touch names containing".
 
@@ -34,6 +34,7 @@ It reads your folders directly, so none of these apps is required.
 - Organise: gives each loose film its own folder. It can also join a film split into parts (ffmpeg is in the image).
 - Settings: which file types count as junk, which cases are low risk, names never to touch.
 - Optional schedule that cleans low-risk files, daily or weekly.
+- Optional: makes Spanish the default audio track for Spanish originals and English for everything else.
 
 ## Why does this exist?
 
@@ -80,6 +81,19 @@ Radarr and Sonarr can keep what they delete or replace (an upgrade, for example)
 - If the app binned two files of the same name, the later one is renamed (`Film_2.mkv`) and is restored under that name.
 - The apps erase old files themselves; the cleaner's "delete from Junk after N days" never touches their bins.
 - Files deleted from inside Plex do not go to a bin.
+
+## Default audio language
+
+**Settings > Audio language** makes the right audio track the one that plays: Spanish for titles made in Spanish, English for everything else. Connect Sonarr, Radarr or both first (Settings > Connections): they say which language each title was made in (Sonarr 4 or newer).
+
+- Only the "default" flag changes. No track is removed or re-encoded, and a file with no track in the wanted language is left as it is. A commentary or audio description track is not chosen while there is another one.
+- MKV files are edited in place (`mkvpropedit`). MP4 and M4V files are copied without re-encoding (`ffmpeg`), checked (same tracks, same length, right default) and only then put in place, so they need free space for one copy. Other formats are skipped.
+- A file shared with a download (hard link) is copied first: the download keeps the old bytes and goes on seeding, and the library copy now takes its own space.
+- **Preview** lists what would change and touches nothing. **Run now** does it. The switch (off by default) adds it to the scheduled clean, so turn the schedule on too.
+- The first pass reads the whole library and can take hours. After that only new or changed files are read. A restart does not lose what is done, and a file changed in the last 10 minutes waits for the next run.
+- With Plex connected, Spanish-original shows also get their audio language preference set to Spanish (once each), because Plex applies your account's language over the file's default.
+- Sonarr and Radarr must either see the libraries under the same paths as the cleaner, or keep each film and series folder directly in `TV_DIR` and `MOVIES_DIR`.
+- `READ_ONLY=1` allows Preview only.
 
 ## Which duplicate copy should I keep?
 
@@ -195,6 +209,7 @@ The server is one Python file using only the standard library; the page is plain
 
 ```bash
 python tests/test_app.py
+python tests/test_audio.py   # default audio track; ffmpeg and mkvpropedit are faked
 python tests/test_ui.py   # page tests; needs Playwright with Chromium, skips itself without it
 ```
 
