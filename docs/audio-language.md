@@ -23,6 +23,12 @@ Checked on 2026-12-27 with a single web search; the projects below were not trie
 - Paths come from Sonarr and Radarr and are refused when they lead outside `TV_DIR` or `MOVIES_DIR`.
 - State is kept in the settings folder: `audio-seen.json` (size, date and wanted language per file), `audio.json` (history, failures, Plex shows already set), `audio-tracks.json` (each file's tracks, as last read) and `audio-choices.json` (the languages chosen per file).
 
+## Which language
+
+- A title whose original language (as Sonarr or Radarr name it) is on the "keep original audio" list plays in it, everything else in the preferred language. The default, English with Spanish kept, is the rule 1.5.0 had built in.
+- `audio-seen.json` records the wanted language, so a changed setting reads the file again at the next scan. The Languages page applies the settings to what was last read, so it shows the new "should be ..." at once.
+- Plex: each show of a kept language is set once to that language's code (`es-ES`, `fr-FR`, `ja-JP` and so on; the table is `LANGUAGES` in `app/app.py`). Only `es-ES` was in use before; the other codes were not tried against a Plex server. Removing a language from the list leaves the preference already set in Plex.
+
 ## The Languages page
 
 - It is built from `audio-tracks.json` only, so opening it reads no film and asks Sonarr and Radarr nothing. A file that changed since the last scan shows its old tracks until the next one.

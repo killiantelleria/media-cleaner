@@ -36,7 +36,8 @@ def fresh():
                         {"when": "2026-12-16 08:00", "how": "schedule", "ok": False, "found": 0, "retried": 0, "stillFailed": 0, "note": "Seerr did not answer"}],
             "settings": {"low": {"junk": True, "image": True, "sample": True, "folder": True, "extra": False, "other": False}, "extensions": [".nfo", ".txt"], "keep": [],
                          "schedule": {"on": False, "every": "weekly", "day": 6, "time": "05:00"}, "purgeDays": 0, "limit": 2000, "plexTrash": True, "plexAuto": True,
-                         "seerrRetry": {"on": True, "time": "08:00"}, "dupGood": [720, 1080], "dupSource": True, "dupHevc": True, "dupSize": "smaller"}}
+                         "seerrRetry": {"on": True, "time": "08:00"}, "dupGood": [720, 1080], "dupSource": True, "dupHevc": True, "dupSize": "smaller",
+                         "audioDefault": False, "audioPreferred": "eng", "audioKeep": ["spa"]}}
 S = fresh()
 def tv_file(p, g, size, cat): return {"path": p, "group": g, "year": "", "folder": "S01", "name": "S01/" + p.split("/")[-1], "size": size, "cat": cat}
 
@@ -44,6 +45,7 @@ def all_json():
     seerr = {"set": S["seerr"], "last": S["history"][0], "next": "Sun 20 Dec, 08:00", "failed": S["failedCount"] if S["seerr"] else None}
     tv = [tv_file("media/tv/Show A/S01/readme.txt", "Show A", 10, "junk"), tv_file("media/tv/Show A/S01/x.nfo", "Show A", 10, "junk"), tv_file("media/tv/Show B/S01/ad.png", "Show B", 10, "image")]
     d = {"tv": S.get("tv", tv), "movies": S.get("movies", []), "junk": S.get("junk", []), "disk": {"used": 10**12, "total": 2 * 10**12}, "readOnly": S["readOnly"], "settings": S["settings"], "runs": [],
+         "languages": {"eng": "English", "spa": "Spanish", "fre": "French", "ger": "German", "ita": "Italian", "por": "Portuguese", "jpn": "Japanese"},
          "plex": {"set": S["plex"]}, "conn": {"seerrUrl": "http://192.168.1.20:5055" if S["seerr"] else "", "seerrSet": S["seerr"], "seerrKey": FAKE_KEY, "plexToken": FAKE_KEY, "plexUrl": "http://192.168.1.20:32400" if S["plex"] else "", "plexSet": S["plex"]},
          "seerr": seerr, "ignored": [], "next": S["next"]}
     d["conn"].update(sonarrUrl="http://192.168.1.20:8989" if S["arr"] else "", sonarrSet=S["arr"], radarrUrl="http://192.168.1.20:7878" if S["arr"] else "", radarrSet=S["arr"])

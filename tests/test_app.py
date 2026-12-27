@@ -332,7 +332,7 @@ def get(path, user="killian", data=None, extra={}):
 assert get("")[0] == 200 and get("", user=None)[0] == 401 and get("api/all", user=None)[0] == 401
 # MCUX3-8 AC-1 over HTTP: /api/all junk items have "junked", the top-level key set is the one of 1.1.1
 allj = json.loads(get("api/all")[1])
-assert set(allj) == {"tv", "movies", "junk", "disk", "readOnly", "settings", "runs", "plex", "conn", "seerr", "version", "ignored", "next", "auth"}, sorted(allj)
+assert set(allj) == {"tv", "movies", "junk", "disk", "readOnly", "settings", "runs", "plex", "conn", "seerr", "version", "ignored", "next", "auth", "languages"}, sorted(allj)
 assert allj["junk"] and all(re.fullmatch(r"\d{4}-\d\d-\d\d|", j["junked"]) and "junked" in j for j in allj["junk"]), allj["junk"][:2]
 # MC-UX-3 R0 (MCUX3-1 AC-1): the page files are served from /ui/<name>.js|css (lower-case names of files in app/ui/), nothing else
 UIDIR = os.path.join(os.path.dirname(os.path.abspath(app.__file__)), "ui")
@@ -357,7 +357,7 @@ for bad in ("ui/../app.py", "ui/x.py", "ui/Core.js", "ui/nope.js", "ui.js", "ui.
 app.TRUSTED_GATE = {"10.9.9.9"}                       # a forged Remote-User from any other address is refused
 assert get("")[0] == 401 and get("api/delete", data=b"{}", extra={"X-Cleaner": "1"})[0] == 401 and app.junk_list()
 app.TRUSTED_GATE = {"127.0.0.1"}
-code, body = get("api/all"); assert code == 200 and set(json.loads(body)) == {"tv", "movies", "junk", "disk", "readOnly", "settings", "runs", "next", "ignored", "plex", "conn", "seerr", "version", "auth"}
+code, body = get("api/all"); assert code == 200 and set(json.loads(body)) == {"tv", "movies", "junk", "disk", "readOnly", "settings", "runs", "next", "ignored", "plex", "conn", "seerr", "version", "auth", "languages"}
 assert get(a["poster"])[0] == 200 and get("poster/../app.py")[0] == 404
 assert get("api/delete", data=b"{}")[0] == 403
 app.READ_ONLY = True

@@ -34,7 +34,7 @@ It reads your folders directly, so none of these apps is required.
 - Organise: gives each loose film its own folder. It can also join a film split into parts (ffmpeg is in the image).
 - Settings: which file types count as junk, which cases are low risk, names never to touch.
 - Optional schedule that cleans low-risk files, daily or weekly.
-- Optional: makes Spanish the default audio track for Spanish originals and English for everything else. The Languages page shows what needs fixing and lets you choose per file.
+- Optional: sets the default audio track. By default Spanish originals play in Spanish and everything else in English; both are settings. The Languages page shows what needs fixing and lets you choose per file.
 
 ## Why does this exist?
 
@@ -84,26 +84,27 @@ Radarr and Sonarr can keep what they delete or replace (an upgrade, for example)
 
 ## Default audio language
 
-**Settings > Audio language** makes the right audio track the one that plays: Spanish for titles made in Spanish, English for everything else. Connect Sonarr, Radarr or both first (Settings > Connections): they say which language each title was made in (Sonarr 4 or newer).
+The cleaner can make the right audio track the one that plays. **Settings > Audio language** holds the switch and two choices: the **Preferred language** (English unless you change it) and **Keep original audio for** (Spanish unless you change it). A title made in a language on that list plays in it; everything else plays in the preferred one. A change applies from the next scan. Connect Sonarr, Radarr or both first (Settings > Connections): they say which language each title was made in (Sonarr 4 or newer).
 
 - Only the "default" flag changes. No track is removed or re-encoded, and a file with no track in the wanted language is left as it is. A commentary or audio description track is not chosen while there is another one.
 - MKV files are edited in place (`mkvpropedit`). MP4 and M4V files are copied without re-encoding (`ffmpeg`), checked (same tracks and codec tags, same length, right default, Dolby Vision kept) and only then put in place. Other formats are skipped.
 - A copy is made only when the disk has the file's size plus 50 GB free. It keeps the file's owner; where that is not allowed, it is used only if everyone can read it.
 - A file shared with a download (hard link) is copied first: the download keeps the old bytes and goes on seeding, and the library copy now takes its own space.
-- **Preview** lists what would change and touches nothing. **Run now** does it. The switch (off by default) adds it to the scheduled clean, so turn the schedule on too.
+- On the **Languages** page (left menu), **Preview** lists what would change and touches nothing, and **Run now** does it. The switch in Settings (off by default) adds it to the scheduled clean, so turn the schedule on too.
 - **Stop** ends a run after the file in hand. Switching the setting off also stops a scheduled run.
 - The first pass reads the whole library and can take hours. After that only new or changed files are read. A restart does not lose what is done: a scheduled run goes on, one started with Run now waits for you. A file changed in the last 10 minutes waits for the next run.
-- With Plex connected, Spanish-original shows also get their audio language preference set to Spanish (once each), because Plex applies your account's language over the file's default.
+- With Plex connected, shows that keep their original audio also get their audio language preference set to that language (once each; `es-ES` for Spanish), because Plex applies your account's language over the file's default. Taking a language off the list does not undo this in Plex.
 - Sonarr and Radarr must either see the libraries under the same paths as the cleaner, or keep each film and series folder directly in `TV_DIR` and `MOVIES_DIR`.
 - `READ_ONLY=1` allows Preview only.
 
-**The Languages page** (left menu) lists what a Preview or a run has read, without opening any file:
+**The Languages page** also shows the progress and **Stop**, what was changed or failed, and lists what a Preview or a run has read, without opening any file:
 
 - **Needs fixing** is what a run would change. **All with 2+ languages** also shows the files that are already right, and those without the wanted language ("no English track"), even with one track. `*` marks the track that plays by default.
-- Tick files and press **Make default**: Suggested, English or Spanish. Only a language the file has can be chosen. The choice is remembered for that file and the automatic run keeps it; Suggested forgets it. If the file is later replaced by one without that language, the suggested one applies again.
+- Tick files and press **Make default**: Suggested, the preferred language or one of the kept ones. Only a language the file has can be chosen. The choice is remembered for that file and the automatic run keeps it; Suggested forgets it. If the file is later replaced by one without that language, the suggested one applies again.
 - It is the same job as Run now, with the same checks, one at a time, with progress and Stop.
 - The list is empty until the first Preview or Run now, also after an upgrade from 1.5.0: that pass reads each file once more.
 - A choice does not change Plex's own audio language preference. A Spanish-original show that you set to English may still play Spanish in Plex until you change it there.
+- The page offers the languages of your settings only; a choice made earlier for another language is kept until you pick Suggested.
 
 ## Which duplicate copy should I keep?
 

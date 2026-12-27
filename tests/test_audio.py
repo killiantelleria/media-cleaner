@@ -482,7 +482,7 @@ library(); v = rows(); assert v["scanned"] is False and v["items"] == [] and v["
 go("preview"); del CALLS[:], GETS[:]; v = rows()
 assert v["scanned"] is True and (v["fix"], v["all"], v["total"]) == (2, 5, 5), v
 assert line(v) == [("Casa", "S01E01", "correct"), ("Film (2000)", "", "should be English"), ("Home Show", "S01E01", "correct"), ("Home Show", "S01E02", "should be English"), ("Home Show", "S01E03", "no English track")], line(v)
-assert v["items"][0]["tracks"] == [{"name": "Spanish", "default": True}, {"name": "Portuguese", "default": False}] and v["items"][0]["has"] == ["spa"] and v["items"][2]["tracks"][1]["name"] == "Hindi", v["items"]
+assert v["items"][0]["tracks"] == [{"name": "Spanish", "default": True}, {"name": "Portuguese", "default": False}] and v["items"][0]["has"] == ["spa", "por"] and v["items"][2]["tracks"][1]["name"] == "Hindi", v["items"]
 assert [i[:2] for i in line(rows("fix"))] == [("Film (2000)", ""), ("Home Show", "S01E02")] and rows("fix")["total"] == 2
 assert line(rows(q="casa s01")) == [("Casa", "S01E01", "correct")] and rows(q="casa")["all"] == 5 and rows(q="e02", view="fix")["total"] == 1
 assert not CALLS and not GETS, "opening the page reads no film and asks Sonarr nothing"
@@ -539,13 +539,55 @@ assert app.stop_audio()["done"] == 1; gate.set(); job = wait_done(); assert job[
 # a kept entry that points outside the library is refused by the same guard as Sonarr's paths
 library(); os.makedirs(os.path.join(d, "outside"), exist_ok=True); mk("outside/x.mkv", a("spa", True), a("eng")); held_bytes = raw("outside/x.mkv")
 for key in ("outside/x.mkv", "media/tv/../../outside/x.mkv"):
-    app.write_json("audio-tracks.json", {key: {"lib": "tv", "title": "X", "detail": "", "want": "eng", "audio": [a("spa", True), a("eng")]}})
+    app.write_json("audio-tracks.json", {key: {"lib": "tv", "title": "X", "detail": "", "orig": "English", "audio": [a("spa", True), a("eng")]}})
     r = choose("eng", rows()["items"][0]["id"]); assert app.AUDIO["failed"] == 1 and app.AUDIO["changed"] == 0 and raw("outside/x.mkv") == held_bytes, (key, app.AUDIO)
 # a file Sonarr no longer lists, or that is gone, leaves the list; its failures are not forgotten by a chosen-files job
 library(); go("preview"); os.remove(os.path.join(d, ENG, "Home Show S01E01.mkv")); del MOVIES[:]; go("preview")
 assert [(i["title"], i["detail"]) for i in rows()["items"]] == [("Casa", "S01E01"), ("Home Show", "S01E02"), ("Home Show", "S01E03")], rows()
 app.write_json("audio.json", {"failures": {"media/tv/other.mkv": {"file": "other.mkv", "error": "old"}}}); choose("suggested", rows()["items"][0]["id"])
 assert [f["file"] for f in app.audio_view()["failures"]] == ["other.mkv"], app.audio_view()
+
+# --- the languages are settings; the defaults are what 1.5.0 did ------------------------------------------------------
+reset(); s = app.settings(); assert (s["audioPreferred"], s["audioKeep"]) == ("eng", ["spa"]), s
+assert app.clean_settings({"audioPreferred": "xx", "audioKeep": "spa"})["audioPreferred"] == "eng" and app.clean_settings({"audioKeep": "spa"})["audioKeep"] == ["spa"]
+c = app.clean_settings({"audioPreferred": "fre", "audioKeep": ["jpn", "nope", 7, {"a": 1}, "jpn", "spa"]}); assert (c["audioPreferred"], c["audioKeep"]) == ("fre", ["jpn", "spa"]), c
+assert app.clean_settings({"audioKeep": []})["audioKeep"] == [] and app.clean_settings({"audioPreferred": ["eng"]})["audioPreferred"] == "eng"
+def says(**kw): app.write_json("settings.json", app.clean_settings(kw))
+says(audioPreferred="fre", audioKeep=["jpn", "spa"])
+for name, want in (("Japanese", "jpn"), ("Spanish", "spa"), ("English", "fre"), ("French", "fre"), (None, "fre")):
+    assert app.audio_wanted({"originalLanguage": {"name": name}} if name else {}) == want, (name, want)
+says(audioKeep=[]); assert app.audio_wanted({"originalLanguage": {"name": "Spanish"}}) == "eng"
+assert app.everything()["languages"]["eng"] == "English" and app.everything()["languages"]["jpn"] == "Japanese"
+
+# a changed setting is re-evaluated by the next scan, also for files already seen; the page says it at once
+library(); go(); seen = app.read_json("audio-seen.json", {}); assert seen["media/tv/Casa/S01/Casa S01E01.mp4"].endswith(":spa") and seen["media/movies/Film (2000)/Film.mkv"].endswith(":eng"), seen
+del CALLS[:]; go(); assert not CALLS
+says(audioPreferred="spa", audioKeep=[]); item = {(i["title"], i["detail"]): i for i in rows()["items"]}
+assert item[("Film (2000)", "")]["status"] == "no Spanish track" and item[("Home Show", "S01E02")]["status"] == "should be Spanish" and item[("Home Show", "S01E02")]["want"] == "spa", item
+job = go(); assert job["changed"] == 1 and defaults(ENG + "Home Show S01E02.mkv") == [1, 0] and ("ffprobe", "Home Show S01E02.mkv") in CALLS, (job, CALLS)
+says(); go(); assert defaults(ENG + "Home Show S01E02.mkv") == [0, 1], "back to the defaults"
+# a kept language that is not Spanish: the French original goes back to French
+says(audioKeep=["spa", "fre"]); job = go(); assert job["changed"] == 1 and defaults("media/movies/Film (2000)/Film.mkv") == [1, 0], job
+# a chosen language the file has wins over any setting; when it is gone, a changed setting is still seen
+ids = {(i["title"], i["detail"]): i["id"] for i in rows()["items"]}; E2 = ids[("Home Show", "S01E02")]
+says(); app.write_json("audio-choices.json", {"media/tv/Home Show/S01/Home Show S01E02.mkv": "eng"}); go(); says(audioPreferred="spa"); go()
+assert defaults(ENG + "Home Show S01E02.mkv") == [0, 1], "the choice wins"
+app.write_json("audio-choices.json", {"media/tv/Home Show/S01/Home Show S01E02.mkv": "ger"}); go(); assert defaults(ENG + "Home Show S01E02.mkv") == [1, 0]
+says(); go(); assert defaults(ENG + "Home Show S01E02.mkv") == [0, 1], "the file lacks the choice: the new setting applies"
+
+# Make default offers the preferred and the kept languages, nothing else
+library(); says(audioPreferred="por", audioKeep=["jpn"]); go("preview"); CASA = {i["title"]: i["id"] for i in rows()["items"]}["Casa"]
+assert app.start_default([CASA], "spa")["errors"] == ["reload the page and try again"] and app.start_default([CASA], "eng")["done"] == 0
+assert app.start_default([CASA], "por")["done"] == 1; wait_done(); assert defaults(SPA + "Casa S01E01.mp4") == [0, 1]
+assert "Japanese" in app.start_default([CASA], "jpn")["errors"][0]
+
+# Plex: a kept-language show is set to its own language; the others are not touched
+reset(); says(audioKeep=["spa", "fre"]); series(1, "Casa", "Spanish", "S01/c.mkv", tvdb=1); series(2, "Maison", "French", "S01/m.mkv", tvdb=2); series(3, "Home Show", "English", "S01/h.mkv", tvdb=3)
+for rel in (SPA + "c.mkv", "media/tv/Maison/S01/m.mkv", ENG + "h.mkv"): mk(rel, a("eng", True), a("spa"))
+app.save_secrets({"plexUrl": BASE, "plexToken": "plex-key"}); SHOWS.extend([{"ratingKey": str(n), "title": t, "Guid": [{"id": "tvdb://%d" % n}]} for n, t in ((1, "Casa"), (2, "Maison"), (3, "Home Show"))])
+go(); assert sorted(p for p, _ in PUTS) == ["/library/metadata/1/prefs?audioLanguage=es-ES", "/library/metadata/2/prefs?audioLanguage=fr-FR"], PUTS
+assert {(h["title"], h["to"]) for h in app.audio_view()["history"] if h["detail"] == "Plex audio preference"} == {("Casa", "Spanish"), ("Maison", "French")}
+del PUTS[:]; go(); assert not PUTS, "once each"
 
 # --- the API of the page -------------------------------------------------------------------------------------------
 library(); go("preview")

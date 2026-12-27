@@ -2,6 +2,7 @@
 const HELP={junk:['Junk file types','Text files, info files, links, torrents and system leftovers.'],image:['Loose images','Pictures that are not posters, fanart or episode thumbnails.'],sample:['Samples','Short preview videos named sample.'],folder:['Empty folders','Folders with nothing inside.'],extra:['Extras','Videos under 50 MB, such as deleted scenes.'],other:['Other files','Anything else: mp3, documents and so on.']};
 const STABS=[['cleaning','Cleaning','What counts as low risk, and when it gets cleaned on its own.'],['duplicates','Duplicates','Which copy to suggest keeping when a film or episode is there twice.'],['audio','Audio language','Which sound track plays by default.'],['connections','Connections','How the cleaner talks to Seerr, Plex, Sonarr and Radarr.'],['seerr','Seerr retry','Sending failed Seerr requests again once a day.'],['logs','Logs','What the cleaner did, kept 14 days.'],['about','About','Which version is running.']];
 let sTab='cleaning', draft=null, dirty=false, connDraft={}, saving=false;
+const DAYS=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
 const GITHUB='https://github.com/killiantelleria/media-cleaner';
 const touch=()=>{dirty=true; saveBar()};
 const toggle=(on,set,title,text,extra,locked)=>{const c=h('input',{type:'checkbox',checked:on,disabled:!!locked,ariaLabel:title}); c.onchange=()=>{set(c.checked); touch()};
@@ -61,7 +62,7 @@ function cleaningTab(s,p){
  p.append(h('h3',{textContent:'Schedule'}));
  const auto=toggle(s.schedule.on,v=>s.schedule.on=v,'Clean low-risk files automatically','They are moved to Junk, where you can restore them.'+purgeNote(s.purgeDays)+(nextRun?' Next run: '+nextRun+'.':'')); p.append(auto);   // the text follows the Delete from Junk days below
  const time=h('input',{type:'time',className:'field',value:s.schedule.time,ariaLabel:'Time'}); time.onchange=()=>{s.schedule.time=time.value; touch()};
- p.append(h('div',{className:'inline'},sel([['daily','Every day'],['weekly','Every week']],s.schedule.every,v=>s.schedule.every=v,'How often'),sel(['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'].map((d,i)=>[i,d]),s.schedule.day,v=>s.schedule.day=Number(v),'Day, for weekly'),'at',time));
+ p.append(h('div',{className:'inline'},sel([['daily','Every day'],['weekly','Every week']],s.schedule.every,v=>s.schedule.every=v,'How often'),sel(DAYS.map((d,i)=>[i,d]),s.schedule.day,v=>s.schedule.day=Number(v),'Day, for weekly'),'at',time));
  p.append(h('h3',{textContent:'Safety'}),h('div',{className:'inline'},'Delete from Junk after',num(s.purgeDays,v=>{s.purgeDays=v; auto.querySelector('small').textContent='They are moved to Junk, where you can restore them.'+purgeNote(v)+(nextRun?' Next run: '+nextRun+'.':'')},'Days'),'days (0 = never)'),h('div',{className:'inline'},'Stop an automatic run above',num(s.limit,v=>s.limit=v,'Limit'),'files'));
  p.append(h('h3',{textContent:'Clean now'}),h('div',{className:'inline'},h('button',{className:'btn',textContent:'Run low-risk clean now',onclick:askRunClean})));
  p.append(h('h3',{textContent:'Kept (ignored) items: '+ignoredList.length}));
@@ -102,41 +103,20 @@ function connectionsTab(s,p){
  else p.append(toggle(s.plexAuto,v=>s.plexAuto=v,'Tell Plex to rescan after every change','After a join, a move into folders, or cleaning videos.'),
   toggle(s.plexTrash,v=>s.plexTrash=v,'Also empty Plex\'s trash after the rescan','Joined parts and cleaned copies stop showing as Unavailable. Only entries whose file is gone are removed; anything with a file on disk stays, with its watched marks.'),
   h('p',{className:'sub',textContent:'To rescan right now, use the Update Plex button at the top of the page.'}))}
-function audioSummary(j,failed='see below'){const n=(x,one,many)=>x+' '+(x===1?one:many), tail=j.msg?' '+j.msg+'.':'';
-  if(j.status==='running'&&j.stopping)return 'Stopping after the current file...';
-  if(j.status==='stopped')return j.mode==='preview'?'Preview stopped: '+j.changed+' would change so far. Nothing was touched.':'Stopped: '+j.changed+' changed, '+j.done+' of '+n(j.total,'file','files')+' looked at.'+(j.failed?' '+j.failed+' could not be changed ('+failed+').':'')+tail;
-  if(j.status==='running')return !j.total?(j.msg||'Starting')+'...':j.mode==='preview'?'Checking '+j.done+' of '+j.total+' files, '+j.changed+' would change...':'Working: '+j.done+' of '+j.total+' files, '+j.changed+' changed...';
-  if(j.status==='failed')return 'It did not finish.'+tail;
-  if(j.status!=='done')return 'Preview lists what would change and touches nothing.';
-  if(j.mode==='preview')return 'Preview: '+j.changed+' would change, out of '+n(j.total,'file','files')+'. Nothing was touched.'+(j.failed?' '+j.failed+' could not be read.':'')+tail;
-  return 'Finished '+j.finished+': '+j.changed+' changed, '+n(j.total,'file','files')+' looked at.'+(j.failed?' '+j.failed+' could not be changed ('+failed+').':'')+(j.waiting?' '+n(j.waiting,'file','files')+' changed in the last 10 minutes '+(j.waiting===1?'waits':'wait')+' for the next run.':'')+tail}
-// Audio language: the switch is a setting (saved with the Save bar); Preview and Run now start a job the page then follows.
-let auTimer=null;
+// Audio language: the settings only (saved with the Save bar). Preview, Run now, Stop and the history are on the Languages page.
 function audioTab(s,p){
- const set=!!(conn.sonarrSet||conn.radarrSet);
- p.append(h('h3',{textContent:'Default audio track'}),toggle(s.audioDefault,v=>s.audioDefault=v,'Set the default audio track automatically','Spanish originals in Spanish, everything else in English. Runs with the scheduled cleaning.'+(nextRun?' Next run: '+nextRun+'.':' The scheduled cleaning is off (Cleaning tab), so for now it only runs when you press Run now.')));
+ const set=!!(conn.sonarrSet||conn.radarrSet), plan=prefs.schedule;
+ const when=plan.on?', every '+(plan.every==='daily'?'day':DAYS[plan.day])+' at '+plan.time+'.'+(nextRun?' Next run: '+nextRun+'.':''):'. The scheduled cleaning is off (Cleaning tab), so for now it only runs when you press Run now on the Languages page.';
+ p.append(h('h3',{textContent:'Default audio track'}),toggle(s.audioDefault,v=>{s.audioDefault=v},'Set the default audio track automatically',audioRule(s)+' Runs with the scheduled cleaning'+when));
  if(!set)p.append(h('p',{className:'sub',textContent:'Add Sonarr or Radarr under Connections first: they say which language each title was made in.'}),h('div',{className:'inline'},h('button',{className:'btn',textContent:'Go to Connections',onclick:()=>{sTab='connections'; renderSettings()}})));
- const preview=h('button',{className:'btn',textContent:'Preview',disabled:true,onclick:()=>start('audio-preview')});
- const run=h('button',{className:'btn',textContent:'Run now',disabled:true,onclick:()=>modal('Set the default audio tracks now?','Spanish originals get Spanish, everything else English. No track is removed or re-encoded. The first run reads the whole library and can take hours.','Run now','primary',()=>start('audio-run'))});
- const stop=h('button',{className:'btn',textContent:'Stop',disabled:true,onclick:()=>{stop.disabled=true; start('audio-stop')}});
- const state=h('p',{className:'sub',role:'status',textContent:'Loading...'}), meter=h('progress',{hidden:true,ariaLabel:'Progress'}), would=h('div',{});
- const none=h('p',{className:'sub',hidden:true,textContent:'Nothing changed yet.'}), recent=h('div',{});
- p.append(h('h3',{textContent:'Preview or run'}),h('div',{className:'inline'},preview,run,stop),state,meter,would,h('h3',{textContent:'Recently changed'}),none,recent);
- const name=e=>e.title+(e.detail?', '+e.detail:'');
- const line=(e,text,flag)=>{const t=h('div',{},h('b',{textContent:name(e)})); if(flag)t.append(h('span',{className:'risk',textContent:flag})); t.append(h('small',{textContent:text})); return h('div',{className:'opt'},t)};
- const draw=d=>{const j=d.job, busy=j.status==='running', items=j.mode==='preview'&&(j.status==='done'||j.status==='stopped')?j.items||[]:[];
-  preview.disabled=busy||!set; run.disabled=busy||!set||readOnly; stop.disabled=!busy||!!j.stopping; state.textContent=audioSummary(j);
-  meter.hidden=!busy; if(busy&&j.total){meter.max=j.total; meter.value=j.done}else meter.removeAttribute('value');
-  would.replaceChildren(...items.map(e=>line(e,e.error||(e.from?e.from+' → '+e.to:'Set to '+e.to),e.error?'failed':'')));
-  if(items.length&&j.changed+j.failed>items.length)would.append(h('div',{className:'opt'},h('small',{textContent:'And '+(j.changed+j.failed-items.length)+' more.'})));
-  const failures=d.failures||[], history=d.history||[]; none.hidden=!!(failures.length||history.length);
-  recent.replaceChildren(...[...failures,...history].map(e=>line(e,e.error?e.when+': '+e.error:e.when+', '+(e.from?e.from+' → '+e.to:'set to '+e.to),e.error?'failed':'')))};
- const look=async()=>{clearTimeout(auTimer); let d; try{const r=await fetch('api/audio'); d=await r.json(); if(!r.ok||!d.job)throw new Error('no status')}catch(e){d=null}
-  if(!state.isConnected)return;   // another tab or page: stop looking
-  if(!d){state.textContent='Could not load the audio language status.'; auTimer=setTimeout(look,5000); return}
-  draw(d); if(d.job.status==='running')auTimer=setTimeout(look,2000)};
- const start=async what=>{preview.disabled=run.disabled=true; let r; try{r=await api(what)}catch(e){r={errors:['That did not work: '+e.message]}} if((r.errors||[]).length)toast(r.errors[0]); look()};
- clearTimeout(auTimer); auTimer=setTimeout(look,0)}   // the first look comes after the tab is on the page
+ p.append(h('div',{className:'inline'},h('button',{className:'btn',textContent:'Open the Languages page',onclick:()=>go('languages')})));
+ const names=Object.entries(languages).sort((a,b)=>a[1].localeCompare(b[1]));
+ const redraw=label=>{renderSettings(); const e=$('content').querySelector('[aria-label="'+label+'"]'); if(e)e.focus()};   // the sentence above follows the choice
+ const pref=sel(names,s.audioPreferred,v=>{s.audioPreferred=v; redraw('Preferred language')},'Preferred language');
+ const add=sel([['','Add a language...'],...names.filter(([c])=>!s.audioKeep.includes(c))],'',v=>{if(v){s.audioKeep=[...s.audioKeep,v]; redraw('Add a language to keep')}},'Add a language to keep');
+ const kept=s.audioKeep.map(c=>h('button',{className:'btn',textContent:languageName(c)+' ×',ariaLabel:'Stop keeping '+languageName(c),onclick:()=>{s.audioKeep=s.audioKeep.filter(x=>x!==c); touch(); redraw('Add a language to keep')}}));
+ p.append(h('h3',{textContent:'Languages'}),h('div',{className:'inline'},'Preferred language',pref),
+  h('p',{className:'sub',textContent:'Keep original audio for: a title made in one of these languages plays in its own language. A change is applied by the next scan.'}),h('div',{className:'inline'},...kept,add))}
 function seerrTab(s,p){
  if(!seerrInfo.set){p.append(h('p',{className:'sub',textContent:'Add the Seerr address and key under Connections first.'}),h('div',{className:'inline'},h('button',{className:'btn',textContent:'Go to Connections',onclick:()=>{sTab='connections'; renderSettings()}}))); return}
  const last=seerrInfo.last;

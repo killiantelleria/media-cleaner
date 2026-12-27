@@ -141,6 +141,8 @@ DEFAULTS = {
     "plexTrash": True,                # after the rescan, empty Plex's trash so replaced and removed files stop showing as Unavailable
     "plexAuto": True,                 # tell Plex to rescan after the cleaner changes files (when Plex is set up)
     "audioDefault": False,            # set the default audio track by original language, as a step of the scheduled clean
+    "audioPreferred": "eng",          # the language that plays, except for titles made in a language of the next list
+    "audioKeep": ["spa"],             # ... those keep their original audio
     "seerrRetry": {"on": True, "time": "08:00"},  # once a day, send again the requests Seerr marked FAILED (when Seerr is set up)
     "dupGood": [720, 1080],           # which duplicate to suggest keeping: these resolutions are equally good
     "dupSource": True,                # ... then the better source: BluRay and WEB-DL over an HDTV capture (after the encoding)
@@ -293,6 +295,10 @@ def clean_settings(raw):
         s["plexAuto"] = bool(raw["plexAuto"])
     if "audioDefault" in raw:
         s["audioDefault"] = bool(raw["audioDefault"])
+    if isinstance(raw.get("audioPreferred"), str) and raw["audioPreferred"] in LANGUAGES:
+        s["audioPreferred"] = raw["audioPreferred"]
+    if isinstance(raw.get("audioKeep"), list):
+        s["audioKeep"] = list(dict.fromkeys(c for c in raw["audioKeep"] if isinstance(c, str) and c in LANGUAGES))
     retry = raw.get("seerrRetry")
     if isinstance(retry, dict):
         s["seerrRetry"]["on"] = bool(retry.get("on"))
@@ -901,6 +907,7 @@ def everything():
             "disk": {"used": disk.used, "total": disk.total}, "readOnly": READ_ONLY,
             "settings": settings(), "runs": read_json("runs.json", [])[:5],
             "plex": {"set": bool(secret("plexUrl") and secret("plexToken"))}, "conn": connections(),
+            "languages": {code: name for code, (name, _, _) in LANGUAGES.items()},
             "seerr": {"set": bool(secret("seerrUrl") and secret("seerrKey")), "last": (read_json("seerr-retry.json", [])[:1] or [None])[0],
                       "next": next_run({"every": "daily", "day": 0, "time": settings()["seerrRetry"]["time"]}, datetime.datetime.now()).strftime("%a %d %b, %H:%M") if settings()["seerrRetry"]["on"] else "",
                       "failed": seerr_failed_count()},
@@ -1456,15 +1463,38 @@ def delete_junk(older_than_days=0, now=None, paths=None):
 
 
 # --- default audio track (needs ffmpeg and mkvtoolnix) ----------------------------------
-# Spanish originals play in Spanish, everything else in English. Only the "default" flag changes: no track is removed or
+# A title made in a language of the "keep original audio" list plays in it, everything else in the preferred language (by
+# default: Spanish originals in Spanish, the rest in English). Only the "default" flag changes: no track is removed or
 # re-encoded, and a file without the wanted language is left alone. Sonarr and Radarr say each title's original language.
 AUDIO_EXT = (".mkv", ".mp4", ".m4v")   # AVI has no default flag
-AUDIO_CODES = {"spa": ("spa", "es", "esp"), "eng": ("eng", "en")}
-AUDIO_NAMES = {"spa": "Spanish", "es": "Spanish", "esp": "Spanish", "eng": "English", "en": "English", "fre": "French", "fra": "French",
-               "ger": "German", "deu": "German", "ita": "Italian", "por": "Portuguese", "jpn": "Japanese", "kor": "Korean",
-               "chi": "Chinese", "zho": "Chinese", "rus": "Russian", "hin": "Hindi", "tam": "Tamil", "tel": "Telugu", "ara": "Arabic", "tur": "Turkish",
-               "dut": "Dutch", "nld": "Dutch", "pol": "Polish", "swe": "Swedish", "nor": "Norwegian", "dan": "Danish", "fin": "Finnish", "tha": "Thai",
-               "cat": "Catalan", "und": "Unknown", "": "Unknown"}
+# code: the name Sonarr and Radarr give the language, Plex's code for it, and the tags a track may carry
+LANGUAGES = {code: (name, plex, tuple(tags.split(","))) for code, name, plex, tags in (line.split() for line in """
+eng English en-US eng,en
+spa Spanish es-ES spa,es,esp
+fre French fr-FR fre,fra,fr
+ger German de-DE ger,deu,de
+ita Italian it-IT ita,it
+por Portuguese pt-PT por,pt
+dut Dutch nl-NL dut,nld,nl
+cat Catalan ca-ES cat,ca
+swe Swedish sv-SE swe,sv
+nor Norwegian nb-NO nor,nob,no,nb
+dan Danish da-DK dan,da
+fin Finnish fi-FI fin,fi
+pol Polish pl-PL pol,pl
+rus Russian ru-RU rus,ru
+tur Turkish tr-TR tur,tr
+ara Arabic ar-SA ara,ar
+hin Hindi hi-IN hin,hi
+tam Tamil ta-IN tam,ta
+tel Telugu te-IN tel,te
+tha Thai th-TH tha,th
+chi Chinese zh-CN chi,zho,zh
+jpn Japanese ja-JP jpn,ja
+kor Korean ko-KR kor,ko
+""".strip().splitlines())}
+AUDIO_CODES = {code: tags for code, (_, _, tags) in LANGUAGES.items()}
+AUDIO_NAMES = {**{tag: name for name, _, tags in LANGUAGES.values() for tag in tags}, "und": "Unknown", "": "Unknown"}
 AUDIO_SKIP_TITLE = re.compile(r"comment|coment|descri|director|audio ?desc", re.I)   # commentary and audio description
 AUDIO_TMP = ".audiodefault-tmp"        # hidden: Plex, Sonarr and Radarr ignore it
 AUDIO_SETTLE = 600                     # a file changed in the last 10 minutes may still be arriving: next run
@@ -1496,8 +1526,17 @@ def arr_set(name):
     return (url, key) if url and key else None
 
 
-def audio_wanted(item):
-    return "spa" if (item.get("originalLanguage") or {}).get("name") == "Spanish" else "eng"
+def original_language(item):
+    return (item.get("originalLanguage") or {}).get("name") or ""
+
+
+def audio_want(original, s):
+    """The language a title should play in: its original one when that is on the keep list, else the preferred one."""
+    return next((c for c in s["audioKeep"] if LANGUAGES[c][0] == original), s["audioPreferred"])
+
+
+def audio_wanted(item, s=None):
+    return audio_want(original_language(item), s or settings())
 
 
 def audio_tracks(info):
@@ -1523,7 +1562,7 @@ def audio_has(audio, code):
 
 def audio_target(audio, choice, want):
     """The language chosen on the Languages page while the file has it, else the suggested one."""
-    return choice if choice in AUDIO_CODES and audio_has(audio, choice) else want
+    return choice if choice in LANGUAGES and audio_has(audio, choice) else want
 
 
 def audio_kept(info):
@@ -1562,21 +1601,23 @@ def arr_local(lib, path, folder):
     return inside(root, path[len(parent):])
 
 
-def audio_library(problems):
-    """(files, tvdb ids of the Spanish-original series). A file: (library, their path, their folder, language, title, detail)."""
-    files, spanish = [], set()
+def audio_library(problems, prefs):
+    """(files, {tvdb id: language} of the series that keep their original audio). A file: (library, their path, their
+    folder, original language, title, detail)."""
+    files, kept = [], {}
     sonarr, radarr = arr_set("sonarr"), arr_set("radarr")
     if sonarr:
         try:
             for s in arr_get(*sonarr, "series"):
-                want = audio_wanted(s)
-                if want == "spa" and s.get("tvdbId"):
-                    spanish.add(str(s["tvdbId"]))
+                orig = original_language(s)
+                want = audio_want(orig, prefs)
+                if want in prefs["audioKeep"] and LANGUAGES[want][0] == orig and s.get("tvdbId"):
+                    kept[str(s["tvdbId"])] = want
                 if s.get("statistics", {}).get("episodeFileCount"):
                     for f in arr_get(*sonarr, "episodefile?seriesId=%d" % int(s["id"])):
                         name = f["path"].replace("\\", "/").rpartition("/")[2]
                         hit = EPISODE.search(name)
-                        files.append(("tv", f["path"], s["path"], want, s.get("title", ""), hit.group(1).upper() if hit else name))
+                        files.append(("tv", f["path"], s["path"], orig, s.get("title", ""), hit.group(1).upper() if hit else name))
         except Exception as e:
             log.warning("audio tracks: %s", str(e)[:200])
             problems.append(seerr_error_text(e, "Sonarr"))
@@ -1586,11 +1627,11 @@ def audio_library(problems):
                 f = m.get("movieFile")
                 if f:
                     title = "%s (%s)" % (m.get("title", ""), m["year"]) if m.get("year") else m.get("title", "")
-                    files.append(("movies", f.get("path") or "%s/%s" % (m["path"], f["relativePath"]), m["path"], audio_wanted(m), title, ""))
+                    files.append(("movies", f.get("path") or "%s/%s" % (m["path"], f["relativePath"]), m["path"], original_language(m), title, ""))
         except Exception as e:
             log.warning("audio tracks: %s", str(e)[:200])
             problems.append(seerr_error_text(e, "Radarr"))
-    return [f for f in files if f[1].lower().endswith(AUDIO_EXT)], spanish
+    return [f for f in files if f[1].lower().endswith(AUDIO_EXT)], kept
 
 
 def audio_probe(path):
@@ -1744,11 +1785,12 @@ def audio_change(path, info, index, before, note_tmp, note_edit):
             os.remove(tmp)
 
 
-def audio_plex(spanish, preview, told, note):
-    """Plex applies the account's audio language over the file's default: set Spanish-original shows to Spanish, once each.
-    'told' holds the shows already set; note(title) is called for each one set (or, in a preview, to be set)."""
+def audio_plex(kept, preview, told, note):
+    """Plex applies the account's audio language over the file's default: set each show that keeps its original audio to
+    that language, once each. 'told' holds the shows already set; note(title, language) is called for each one set (or, in
+    a preview, to be set)."""
     url, token = address_and_key("plexUrl", "plexToken")
-    if not (url and token and spanish):
+    if not (url and token and kept):
         return
     head = {"Accept": "application/json", "X-Plex-Token": token}
     get = lambda path: json.loads(fetch(url + path, limit=200 * MB, headers=head, timeout=120))["MediaContainer"]
@@ -1757,11 +1799,12 @@ def audio_plex(spanish, preview, told, note):
             continue
         for show in get("/library/sections/%s/all?includeGuids=1" % section["key"]).get("Metadata", []):
             tvdb = {g.get("id", "").partition("//")[2] for g in show.get("Guid", []) if g.get("id", "").startswith("tvdb://")}
-            if tvdb & spanish and show["ratingKey"] not in told:
+            code = next((kept[t] for t in tvdb if t in kept), None)
+            if code and show["ratingKey"] not in told:
                 if not preview:
-                    fetch("%s/library/metadata/%s/prefs?audioLanguage=es-ES" % (url, urllib.parse.quote(str(show["ratingKey"]))), headers=head, method="PUT", timeout=60)
+                    fetch("%s/library/metadata/%s/prefs?audioLanguage=%s" % (url, urllib.parse.quote(str(show["ratingKey"])), LANGUAGES[code][1]), headers=head, method="PUT", timeout=60)
                     told.append(show["ratingKey"])
-                note(show.get("title", ""))
+                note(show.get("title", ""), code)
 
 
 def audio_job(job, mode, how, only=None):
@@ -1771,6 +1814,7 @@ def audio_job(job, mode, how, only=None):
     preview = mode == "preview"
     state, seen = read_json("audio.json", {}), read_json("audio-seen.json", {})
     tracks, choices = read_json("audio-tracks.json", {}), read_json("audio-choices.json", {})
+    prefs = settings()
     history, failures, told = state.get("history", []), state.get("failures", {}), state.get("plex", [])
     saved = [time.monotonic()]
     stamp_now = lambda: datetime.datetime.now().strftime("%d %b %Y %H:%M")
@@ -1799,8 +1843,8 @@ def audio_job(job, mode, how, only=None):
         if len(job["items"]) < 500:
             job["items"].append(entry)
 
-    def plex_note(title):
-        entry = {"lib": "tv", "title": title, "detail": "Plex audio preference", "file": "", "from": "", "to": "Spanish"}
+    def plex_note(title, code):
+        entry = {"lib": "tv", "title": title, "detail": "Plex audio preference", "file": "", "from": "", "to": LANGUAGES[code][0]}
         job["changed"] += 1
         if preview:
             listed(entry)
@@ -1814,16 +1858,16 @@ def audio_job(job, mode, how, only=None):
             state["running"] = how
             save(files=False)
         if only is None:
-            files, spanish = audio_library(problems)
+            files, kept = audio_library(problems, prefs)
         else:  # as the last scan listed them; arr_local still refuses a path outside the library
-            spanish = set()
-            files = [(r["lib"], os.path.join(DATA, k).replace(os.sep, "/"), "", r["want"], r["title"], r["detail"])
+            kept = {}
+            files = [(r["lib"], os.path.join(DATA, k).replace(os.sep, "/"), "", r["orig"], r["title"], r["detail"])
                      for k, r in ((k, tracks[k]) for k in only if k in tracks)]
         if problems and not files:
             status = "failed"
         job.update(total=len(files), msg="")
         visited = set()
-        for lib, theirs, folder, want, title, detail in files:
+        for lib, theirs, folder, orig, title, detail in files:
             if job["stopping"] or (how == "schedule" and not settings()["audioDefault"]):  # Stop, or switched off
                 status = "stopped"
                 break
@@ -1837,11 +1881,12 @@ def audio_job(job, mode, how, only=None):
                 except FileNotFoundError:
                     tracks.pop(key, None)
                     raise RuntimeError("not found in the library folder") from None
-                choice = choices.get(key)
+                choice, want = choices.get(key), audio_want(orig, prefs)
+                wish = "%s/%s" % (choice, want) if choice else want   # a changed setting or choice reads the file again
                 at = "%d:%d" % (before.st_size, before.st_mtime_ns)
-                stamp = "%s:%s" % (at, choice or want)
+                stamp = "%s:%s" % (at, wish)
                 if key in tracks:
-                    tracks[key].update(lib=lib, title=title, detail=detail, want=want)
+                    tracks[key].update(lib=lib, title=title, detail=detail, orig=orig)
                 if seen.get(key) != stamp or key not in tracks:
                     # a file that was already handled, or that the cleaner itself just wrote, is not one still arriving
                     if (not preview and time.time() - before.st_mtime < AUDIO_SETTLE
@@ -1849,7 +1894,7 @@ def audio_job(job, mode, how, only=None):
                         job["waiting"] += 1
                         continue
                     info = audio_probe(path)
-                    tracks.setdefault(key, {}).update(lib=lib, title=title, detail=detail, want=want, audio=audio_kept(info))
+                    tracks.setdefault(key, {}).update(lib=lib, title=title, detail=detail, orig=orig, audio=audio_kept(info))
                     index = audio_pick(info, audio_target(audio_tracks(info), choice, want))
                     if index is not None:
                         audio = audio_tracks(info)
@@ -1867,7 +1912,7 @@ def audio_job(job, mode, how, only=None):
                             history.insert(0, dict(entry, when=stamp_now()))
                             after = os.stat(path)
                             at = "%d:%d" % (after.st_size, after.st_mtime_ns)
-                            stamp = "%s:%s" % (at, choice or want)
+                            stamp = "%s:%s" % (at, wish)
                             tracks[key]["ours"] = at
                             for i, s in enumerate(tracks[key]["audio"]):
                                 s["disposition"]["default"] = int(i == index)
@@ -1897,7 +1942,7 @@ def audio_job(job, mode, how, only=None):
                     del known[key]
         try:
             if status != "stopped":
-                audio_plex(spanish, preview, told, plex_note)
+                audio_plex(kept, preview, told, plex_note)
         except Exception as e:
             log.warning("audio tracks: Plex: %s", str(e)[:200])
             problems.append("Plex did not answer, so no show preference was set")
@@ -1947,7 +1992,8 @@ def start_audio(mode, how="run now", only=None, remember=None):
 def start_default(ids, to):
     """Make default, from the Languages page: remember the choice per file and run the audio job on just those files.
     The page sends ids only; they are looked up in what the last scan listed."""
-    if not isinstance(ids, list) or to not in ("suggested", *AUDIO_CODES):
+    s = settings()
+    if not isinstance(ids, list) or to not in ("suggested", s["audioPreferred"], *s["audioKeep"]):
         return {"done": 0, "errors": ["reload the page and try again"]}
     tracks = read_json("audio-tracks.json", {})
     known = {audio_id(k): k for k in tracks}
@@ -1974,13 +2020,13 @@ def start_default(ids, to):
 
 def languages_view(view="fix", q="", offset=0):
     """What the Languages page lists, from what the last scan read: no film is opened and no path goes to the browser."""
-    tracks, choices = read_json("audio-tracks.json", {}), read_json("audio-choices.json", {})
+    tracks, choices, s = read_json("audio-tracks.json", {}), read_json("audio-choices.json", {}), settings()
     rows = []
     for key, r in tracks.items():
         audio, choice = r["audio"], choices.get(key)
-        want = audio_target(audio, choice, r["want"])
+        want = audio_target(audio, choice, audio_want(r["orig"], s))
         fix = audio_pick({"streams": audio}, want) is not None
-        names = [AUDIO_NAMES.get(audio_lang(s), audio_lang(s)) for s in audio]
+        names = [AUDIO_NAMES.get(audio_lang(t), audio_lang(t)) for t in audio]
         missing = not audio_has(audio, want)
         if not (fix or missing or len(set(names)) > 1):
             continue
@@ -1995,7 +2041,7 @@ def languages_view(view="fix", q="", offset=0):
             status = "should be %s" % AUDIO_NAMES[want]
         rows.append({"id": audio_id(key), "lib": r["lib"], "title": r["title"], "detail": r["detail"], "file": key.rpartition("/")[2],
                      "tracks": [{"name": n, "default": i == current} for i, n in enumerate(names)],
-                     "has": [c for c in AUDIO_CODES if audio_has(audio, c)], "want": want, "choice": choice, "status": status, "fix": fix})
+                     "has": [c for c in LANGUAGES if audio_has(audio, c)], "want": want, "choice": choice, "status": status, "fix": fix})
     fixes = sum(r["fix"] for r in rows)
     shown = [r for r in rows if (view == "all" or r["fix"]) and q.lower() in ("%s %s %s" % (r["title"], r["detail"], r["file"])).lower()]
     shown.sort(key=lambda r: (r["title"].lower(), r["detail"], r["file"]))

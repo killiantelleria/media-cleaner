@@ -5,9 +5,12 @@ All notable changes to this project are listed here, in the style of [Keep a Cha
 ## [1.6.0] - 2026-12-27
 
 ### Added
-- A Languages page in the main menu: each file's sound tracks and default, with "Needs fixing" and "All with 2+ languages" views, search and pages of 100. Tick files and "Make default" (Suggested, English or Spanish). A chosen language is remembered per file and the automatic run keeps it. It runs as the same audio job as Run now, with progress and Stop.
+- A Languages page in the main menu: each file's sound tracks and default, with "Needs fixing" and "All with 2+ languages" views, search and pages of 100. Tick files and "Make default" (Suggested or a language from the settings). A chosen language is remembered per file and the automatic run keeps it. It runs as the same audio job as Run now, with progress and Stop.
+- Settings > Audio language: "Preferred language" (English by default) and "Keep original audio for" (Spanish by default). The defaults behave as 1.5.0 did; a change applies from the next scan, also to files already seen.
 
 ### Changed
+- Preview, Run now, Stop, the status and the lists of changed and failed files moved from Settings > Audio language to the Languages page.
+- With Plex connected, shows of every kept language get that language as their Plex audio preference, not only Spanish ones.
 - Preview and Run now remember the tracks they read (`audio-tracks.json` in the settings folder), for the Languages page. Preview still changes no file.
 
 ### Upgrading
