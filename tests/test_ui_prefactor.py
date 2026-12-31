@@ -1,7 +1,7 @@
 """Page tests of MCUX3-1 (R0 prefactor: the page split into app/ui/*, no visible change). Run them with python tests/test_ui.py."""
 from uifake import *
 
-SCRIPTS = ["/_knas/theme.js", "/_knas/knas.js"] + ["ui/%s.js" % n for n in ("core", "select", "filters", "actions", "banner", "shell", "grid", "drawer", "keys", "junk", "organise", "requests", "languages", "settings", "boot")]
+SCRIPTS = ["/_knas/theme.js", "/_knas/knas.js"] + ["ui/%s.js" % n for n in ("core", "select", "filters", "actions", "banner", "shell", "grid", "drawer", "keys", "junk", "organise", "requests", "languages", "downloads", "remove", "settings", "boot")]
 STYLES = ["/_knas/tokens.css", "/_knas/kbar.css"] + ["ui/%s.css" % n for n in ("base", "shell", "grid", "drawer", "filters", "banner", "junk", "organise", "pages")]
 def f(p, g, size, cat, **kw): return {"path": p, "group": g, "year": "", "folder": "S01", "name": p.split("/", 3)[-1], "size": size, "cat": cat, **kw}
 RICH = {"tv": [f("media/tv/Show A/S01/readme.txt", "Show A", 10, "junk"), f("media/tv/Show A/S01/a.png", "Show A", 3 * 10**6, "image"),
@@ -22,8 +22,8 @@ def t_mcux3_1_ac4(b):   # load order of spec §6 and the #banner, #strip, #popov
 def t_mcux3_1_ac5(b):   # the seams later lanes build on exist, and SEL is the only writer of the selection
     p = open_page(b, 1280)
     got = p.evaluate("""()=>({pages:Object.keys(PAGES).sort(), fns:[typeof viewGroups, typeof posterCard, typeof renderBanner, typeof renderStrip, typeof renderFilters,
-      ...['add','remove','reset','toggleTitle','stateOf','selectAllSafe'].map(k=>typeof SEL[k])], every:['tv','movies','junk','organise','languages','requests','settings'].every(k=>typeof PAGES[k].render==='function')})""")
-    assert got["pages"] == sorted(["tv", "movies", "junk", "organise", "languages", "requests", "settings"]) and got["every"], got
+      ...['add','remove','reset','toggleTitle','stateOf','selectAllSafe'].map(k=>typeof SEL[k])], every:['tv','movies','junk','organise','languages','downloads','remove','requests','settings'].every(k=>typeof PAGES[k].render==='function')})""")
+    assert got["pages"] == sorted(["tv", "movies", "junk", "organise", "languages", "downloads", "remove", "requests", "settings"]) and got["every"], got
     assert set(got["fns"]) == {"function"}, got["fns"]
     st = p.evaluate("""()=>{const g=new Map(viewGroups()), a=g.get('Show A'), out=[SEL.stateOf(a)]; SEL.reset(); out.push(SEL.stateOf(a)); out.push(SEL.toggleTitle(a)); out.push(picked.size);
       out.push(SEL.toggleTitle(a)); out.push(picked.size); SEL.selectAllSafe(); out.push(picked.size); SEL.remove(['media/tv/Show B/S01/ad.png']); out.push(picked.size);

@@ -6,7 +6,7 @@ instant, restorable). Only "Delete for good" and the purge by age erase, and onl
 recycle bins of Radarr and Sonarr (ARR_BINS).
 Standard library only.
 """
-import datetime, gzip, logging, logging.handlers, traceback, hashlib, hmac, json, os, re, shutil, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
+import datetime, gzip, logging, logging.handlers, traceback, hashlib, hmac, http.cookiejar, json, os, re, shutil, subprocess, threading, time, urllib.error, urllib.parse, urllib.request
 import getpass, ipaddress, secrets, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor, wait
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,9 +23,10 @@ TMDB_KEY = os.environ.get("TMDB_API_KEY", "")            # optional: your own fr
 # readable by the cleaner only, never sent back to the page); the SEERR_URL, SEERR_API_KEY, PLEX_URL, PLEX_TOKEN,
 # SONARR_URL, SONARR_API_KEY, RADARR_URL and RADARR_API_KEY environment variables still work as a fallback.
 SECRET_ENV = {"seerrUrl": "SEERR_URL", "seerrKey": "SEERR_API_KEY", "plexUrl": "PLEX_URL", "plexToken": "PLEX_TOKEN",
-              "sonarrUrl": "SONARR_URL", "sonarrKey": "SONARR_API_KEY", "radarrUrl": "RADARR_URL", "radarrKey": "RADARR_API_KEY"}
-KEY_URL = {"seerrKey": "seerrUrl", "plexToken": "plexUrl", "sonarrKey": "sonarrUrl", "radarrKey": "radarrUrl"}  # each key belongs to one address
-SERVICE = {"seerrUrl": "Seerr", "plexUrl": "Plex", "sonarrUrl": "Sonarr", "radarrUrl": "Radarr"}
+              "sonarrUrl": "SONARR_URL", "sonarrKey": "SONARR_API_KEY", "radarrUrl": "RADARR_URL", "radarrKey": "RADARR_API_KEY",
+              "qbitUrl": "QBIT_URL", "qbitUser": "QBIT_USER", "qbitPassword": "QBIT_PASSWORD"}   # qBittorrent, for the Downloads page
+KEY_URL = {"seerrKey": "seerrUrl", "plexToken": "plexUrl", "sonarrKey": "sonarrUrl", "radarrKey": "radarrUrl", "qbitPassword": "qbitUrl"}  # each key belongs to one address
+SERVICE = {"seerrUrl": "Seerr", "plexUrl": "Plex", "sonarrUrl": "Sonarr", "radarrUrl": "Radarr", "qbitUrl": "qBittorrent"}
 ONLINE = os.environ.get("POSTERS_ONLINE", "1") == "1"    # 0 = never contact the internet
 READ_ONLY = os.environ.get("READ_ONLY", "0") == "1"      # 1 = look only, refuse every change
 HOST = os.environ.get("HOST", "0.0.0.0")
@@ -131,6 +132,10 @@ def title_of(name):
 # --- settings (CONFIG/settings.json) ---------------------------------------
 CATEGORIES = ("junk", "image", "sample", "folder", "extra", "other")  # "dup" and "parts" are never low risk
 _UNUSED = ()  # "dup" is never low risk
+# Downloads: each rule has its own switch and limits. Only a rule listed here can ever act on its own.
+DL_RULES = {"stalled": {"on": True, "strikes": 3, "hours": 24}, "metadata": {"on": True, "strikes": 3, "hours": 24},
+            "failed": {"on": True, "strikes": 3, "hours": 24}, "slow": {"on": False, "strikes": 3, "kbps": 100}, "seeding": {"on": False}}
+DL_LIMITS = {"strikes": (3, 100), "hours": (1, 720), "kbps": (1, 1000000)}
 DEFAULTS = {
     "low": {"junk": True, "image": True, "sample": True, "folder": True, "extra": False, "other": False},
     "extensions": sorted(JUNK_EXT),   # file types counted as junk
@@ -148,6 +153,10 @@ DEFAULTS = {
     "dupSource": True,                # ... then the better source: BluRay and WEB-DL over an HDTV capture (after the encoding)
     "dupHevc": True,                  # ... then prefer the HEVC (x265) encoding
     "dupSize": "smaller",             # ... then keep the smaller or the larger file
+    "dlAuto": False,                  # fix download problems without being asked
+    "dlEvery": 10,                    # minutes between checks of the downloads
+    "dlPrivate": False,               # the automation may also remove private torrents
+    "dlRules": DL_RULES,
 }
 LOCK = threading.RLock()
 
@@ -204,12 +213,14 @@ def save_secrets(raw):
         if name in (raw.get("clear") or []):
             have.pop(name, None)
             continue
-        value = str(raw.get(name) or "").strip()
-        if not value:
+        value = str(raw.get(name) or "")
+        if name != "qbitPassword":   # a password may start or end with a space
+            value = value.strip()
+        if not value.strip():
             continue
         if name.endswith("Url") and not re.match(r"^https?://[^\s/]+(:\d{1,5})?(/\S*)?$", value):
             errors.append("%s address must look like http://192.168.1.20:5055" % SERVICE[name])
-        elif not name.endswith("Url") and (len(value) > 300 or re.search(r"\s", value)):
+        elif not name.endswith("Url") and (len(value) > 300 or (not name.startswith("qbit") and re.search(r"\s", value))):
             errors.append("That key has spaces or is too long")
         else:
             have[name] = value.rstrip("/") if name.endswith("Url") else value
@@ -223,7 +234,7 @@ def save_secrets(raw):
             continue
         have.pop(key_name, None)
         if before[key_name] and not secret(key_name, have) and key_name not in (raw.get("clear") or []):
-            notes.append("The %s address changed: enter the %s again" % (SERVICE[url_name], "token" if key_name == "plexToken" else "API key"))
+            notes.append("The %s address changed: enter the %s again" % (SERVICE[url_name], {"plexToken": "token", "qbitPassword": "password"}.get(key_name, "API key")))
     os.makedirs(CONFIG, exist_ok=True)
     path = os.path.join(CONFIG, "secrets.json")
     fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -241,7 +252,8 @@ def connections():
     return {"seerrUrl": secret("seerrUrl"), "seerrSet": bool(secret("seerrUrl") and secret("seerrKey")),
             "plexUrl": secret("plexUrl"), "plexSet": bool(secret("plexUrl") and secret("plexToken")),
             "sonarrUrl": secret("sonarrUrl"), "sonarrSet": bool(secret("sonarrUrl") and secret("sonarrKey")),
-            "radarrUrl": secret("radarrUrl"), "radarrSet": bool(secret("radarrUrl") and secret("radarrKey"))}
+            "radarrUrl": secret("radarrUrl"), "radarrSet": bool(secret("radarrUrl") and secret("radarrKey")),
+            "qbitUrl": secret("qbitUrl"), "qbitSet": bool(secret("qbitUrl") and secret("qbitPassword")), "qbitUserSet": bool(secret("qbitUser"))}
 
 
 def read_json(name, default):
@@ -310,6 +322,23 @@ def clean_settings(raw):
         s["dupHevc"] = bool(raw["dupHevc"])
     if raw.get("dupSize") in ("smaller", "larger"):
         s["dupSize"] = raw["dupSize"]
+    def whole(value, low, top, other):
+        try:
+            return max(low, min(top, int(value)))
+        except (TypeError, ValueError, OverflowError):
+            return other
+    for key in ("dlAuto", "dlPrivate"):   # only a real true switches on something that removes
+        if key in raw:
+            s[key] = raw[key] is True
+    s["dlEvery"] = whole(raw.get("dlEvery"), 5, 1440, s["dlEvery"])
+    typed = raw.get("dlRules") if isinstance(raw.get("dlRules"), dict) else {}
+    for name, rule in s["dlRules"].items():
+        given = typed.get(name) if isinstance(typed.get(name), dict) else {}
+        if "on" in given:
+            rule["on"] = given["on"] is True
+        for field, (low, top) in DL_LIMITS.items():
+            if field in rule:
+                rule[field] = whole(given.get(field), low, top, rule[field])
     return s
 
 
@@ -359,6 +388,12 @@ def run_auto(how, expect_deletes=None):
         entry = {"when": datetime.datetime.now().strftime("%d %b %Y %H:%M"), "how": how, "moved": 0, "deleted": 0, "note": ""}
         if READ_ONLY:
             entry["note"] = "preview mode: nothing was changed"
+            return entry
+        try:
+            ignored_book()
+        except DlError as e:   # what is kept is not known: nothing is moved or deleted
+            entry["note"] = "stopped: %s" % e
+            write_json("runs.json", [entry] + read_json("runs.json", [])[:19])
             return entry
         now = time.time()  # one cutoff for the check and the purge
         if how == "run now" and expect_deletes is not None and s["purgeDays"] and len(junk_older_than(s["purgeDays"], now)) > expect_deletes:
@@ -439,7 +474,7 @@ def seerr_error_text(e, who="Seerr"):
     return "%s did not answer (is it running? check the address)" % who
 
 
-def typed_or_saved(body, url_name, key_name, label):
+def typed_or_saved(body, url_name, key_name, label, word="key"):
     """The address and key to test: what is typed in the boxes, else what is saved. Returns (url, key, error)."""
     url = str(body.get(url_name) or "").strip().rstrip("/") or secret(url_name)
     key = str(body.get(key_name) or "").strip()
@@ -448,7 +483,7 @@ def typed_or_saved(body, url_name, key_name, label):
     if not re.match(r"^https?://[^\s/]+(:\d{1,5})?(/\S*)?$", url):
         return "", "", "%s address must look like http://192.168.1.20:5055" % label
     if not key:
-        return "", "", ("Type the %s key too: the saved one is only sent to the saved address" if secret(key_name) else "%s key is empty") % label
+        return "", "", ("Type the %s %s too: the saved one is only sent to the saved address" if secret(key_name) else "%s %s is empty") % (label, word)
     return url, key, ""
 
 
@@ -870,14 +905,35 @@ def junk_place(path):
     return JUNK, DATA, path
 
 
+def ignored_book():
+    """CONFIG/ignored.json: what is kept. No file = nothing is. One that cannot be read raises, so it is never written over
+    and nothing is removed on its own while it lasts."""
+    try:
+        with open(os.path.join(CONFIG, "ignored.json"), encoding="utf-8") as f:
+            book = json.load(f)
+        if isinstance(book, dict) and all(isinstance(v, dict) for v in book.values()):
+            return book
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        pass
+    raise DlError("the list of kept items (ignored.json) cannot be read: repair it in the settings folder")
+
+
 def ignore(library, paths, undo=False):
-    """Keep these as they are: they vanish from every list. Stored in CONFIG/ignored.json."""
+    """Keep these as they are: they vanish from every list. Stored in CONFIG/ignored.json.
+    Downloads are kept by dl_ignore (same file, lib "downloads") and stopped being ignored here."""
     with LOCK:
-        book = read_json("ignored.json", {})
+        book = ignored_book()
         if undo:
             gone = [p for p in paths if p in book]
             for p in gone:
                 del book[p]
+        elif library == "remove":   # titles the Remove page never offers
+            listed = {"remove:" + i["id"]: i for i in remove_items()[0]}
+            gone = [p for p in paths if p in listed]
+            for p in gone:
+                book[p] = {"lib": library, "group": listed[p]["title"], "name": remove_label(listed[p]), "cat": "other", "when": datetime.date.today().isoformat()}
         else:
             listed = {i["path"]: i for i in (scan(library) if library in LIBRARIES else [])}
             gone = [p for p in paths if p in listed]
@@ -885,6 +941,8 @@ def ignore(library, paths, undo=False):
                 i = listed[p]
                 book[p] = {"lib": library, "group": i["group"], "name": i["name"], "cat": i["cat"], "when": datetime.date.today().isoformat()}
         write_json("ignored.json", book)
+    if library == "downloads":
+        start_dl_check()
     log.info("%s: %d files", "stop ignoring" if undo else "ignore", len(gone))
     return {"done": len(gone), "errors": [] if len(gone) == len(paths) else ["%d not found" % (len(paths) - len(gone))]}
 
@@ -2094,6 +2152,966 @@ def audio_view():
             "failures": list(state.get("failures", {}).values())[::-1]}
 
 
+# --- downloads: what is stuck in qBittorrent, Sonarr and Radarr, and (only when switched on) what to do about it ----------
+# A check reads everything or nothing: when qBittorrent, Sonarr, Radarr or the connection is not well, nothing is judged.
+# Only a scheduled check with the automation on changes anything outside CONFIG. See docs/downloads.md.
+DL_LOCK = threading.Lock()                # one check or action at a time
+DL = {"queued": False, "checked": "", "error": "", "items": [], "summary": None}   # the last check, for the page and scripts
+DL_ACTIVE = ("downloading", "stalledDL", "metaDL", "error")   # paused, queued, checking, moving and forced ones are never stalled or slow
+DL_BAD_EXT = (".exe", ".scr", ".bat", ".cmd", ".com", ".msi", ".lnk", ".vbs", ".js", ".ps1", ".jar", ".apk", ".arj", ".zipx")
+DL_MAX_REMOVE = 5                         # automatic removals in one check
+DL_SLOW_HOURS = 24                        # a slow download is only removed after being slow this long
+DL_LISTED_AFTER = 3600                    # a download stalled for less than this needs no attention yet
+ARRS = {"sonarr": {"id": "seriesId", "title": "series", "unit": "episodeId", "queue": "includeUnknownSeriesItems=true&includeSeries=true", "history": "includeSeries=true"},
+        "radarr": {"id": "movieId", "title": "movie", "unit": "movieId", "queue": "includeUnknownMovieItems=true&includeMovie=true", "history": "includeMovie=true"}}
+
+
+class DlError(Exception):
+    """A plain-English reason why downloads cannot be checked or a download cannot be acted on."""
+
+
+def qbit_client(url, user, password):
+    """call(path, data=None) on qBittorrent's Web API, signed in. 'data' makes it a POST."""
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+
+    def call(path, data=None):
+        request = urllib.request.Request(url + "/api/v2/" + path, data=None if data is None else urllib.parse.urlencode(data).encode(),
+                                         headers={"Referer": url, "User-Agent": "media-cleaner/1.0"})   # qBittorrent wants a matching Referer
+        with opener.open(request, timeout=30) as response:
+            return response.read()
+
+    if (user or password) and call("auth/login", {"username": user, "password": password}).strip() == b"Fails.":
+        raise DlError("qBittorrent refused the user name or password")
+    return call
+
+
+def qbit_error(e):
+    if isinstance(e, DlError):
+        return str(e)
+    if isinstance(e, urllib.error.HTTPError) and e.code in (401, 403):
+        return "qBittorrent refused the sign-in (%s): check the user name and password; too many wrong tries block this address for a while" % e.code
+    if isinstance(e, (ValueError, KeyError, TypeError, AttributeError)):
+        return "qBittorrent sent an answer the cleaner cannot read (is that the address of its Web UI?)"
+    return seerr_error_text(e, "qBittorrent")
+
+
+def arr_error(e, name):
+    if isinstance(e, (ValueError, KeyError, TypeError, AttributeError)):
+        return "%s sent an answer the cleaner cannot read" % name.title()
+    return seerr_error_text(e, name.title())
+
+
+def test_qbit(body):
+    url, password, error = typed_or_saved(body, "qbitUrl", "qbitPassword", "qBittorrent", "password")
+    if error:
+        return {"done": 0, "errors": [error]}
+    user = str(body.get("qbitUser") or "").strip() or (secret("qbitUser") if same_address(url, secret("qbitUrl")) else "")
+    try:
+        call = qbit_client(url, user, password)
+        return {"done": 1, "errors": [], "torrents": len(json.loads(call("torrents/info"))), "version": call("app/version").decode("utf-8", "replace")[:40]}
+    except Exception as e:
+        return {"done": 0, "errors": [qbit_error(e)]}
+
+
+def arr_send(url, key, method, path, body=None):
+    request = urllib.request.Request(url + "/api/v3/" + path, method=method, data=None if body is None else json.dumps(body).encode(),
+                                     headers={"X-Api-Key": key, "Content-Type": "application/json", "User-Agent": "media-cleaner/1.0"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        response.read()
+
+
+def arr_pages(name, conn, path):
+    """Every record of a paged list, or DlError: never a part of it."""
+    rows = {}
+    try:
+        for page in range(1, 101):
+            data = arr_get(*conn, "%s&page=%d&pageSize=500" % (path, page), 60)
+            batch = data["records"]
+            rows.update((r["id"], r) for r in batch)
+            if len(rows) >= int(data["totalRecords"]):
+                return list(rows.values())
+            if not batch:
+                break
+    except Exception as e:
+        raise DlError(arr_error(e, name)) from None
+    raise DlError("%s did not send its whole list" % name.title())
+
+
+def dl_fetch():
+    """Everything a check needs, all of it or DlError: a part answer must never make a download look stalled or unknown."""
+    url = secret("qbitUrl")
+    if not url:
+        raise DlError("Connect qBittorrent first (Settings > Connections)")
+    try:
+        call = qbit_client(url, secret("qbitUser"), secret("qbitPassword"))
+        listed, info = json.loads(call("torrents/info")), json.loads(call("transfer/info"))
+        torrents = {t["hash"].lower(): t for t in listed}
+        connection = info["connection_status"]
+    except Exception as e:
+        raise DlError(qbit_error(e)) from None
+    if connection not in ("connected", "firewalled"):
+        raise DlError("qBittorrent has no connection (is the internet or the VPN up?)")
+    queue, arrs = {}, {}
+    for name, a in ARRS.items():
+        conn = arr_set(name)
+        if not conn:
+            continue
+        arrs[name] = conn
+        records = arr_pages(name, conn, "queue?" + a["queue"])
+        if any(r.get("status") == "downloadClientUnavailable" for r in records):
+            raise DlError("%s cannot reach its download client" % name.title())
+        for r in records:
+            if r.get("downloadId"):
+                queue.setdefault(str(r["downloadId"]).lower(), []).append((name, r))
+    return {"qbit": call, "torrents": torrents, "info": info, "queue": queue, "arrs": arrs}
+
+
+def dl_blocked(r):
+    """Downloaded, and Sonarr or Radarr will not import it on their own."""
+    state, health = r.get("trackedDownloadState"), r.get("trackedDownloadStatus")
+    return state == "importBlocked" or (state not in ("failed", "failedPending") and health in ("warning", "error")
+                                        and (state == "importPending" or r.get("status") == "completed"))
+
+
+def dl_message(recs):
+    """The first thing Sonarr or Radarr say about a download."""
+    for _, r in recs:
+        for m in r.get("statusMessages") or []:
+            for text in (m.get("messages") or [m.get("title")]):
+                if text:
+                    return str(text)[:300]
+        if r.get("errorMessage"):
+            return str(r["errorMessage"])[:300]
+    return ""
+
+
+def dl_titles(recs):
+    return {"%s:%s" % (name, r[ARRS[name]["id"]]) for name, r in recs if r.get(ARRS[name]["id"])}
+
+
+def dl_history(arrs, h):
+    """For a download that left the queue: (name, title keys, whether everything that was grabbed was imported)."""
+    for name, conn in arrs.items():
+        a = ARRS[name]
+        records = [r for r in arr_pages(name, conn, "history?downloadId=%s&%s" % (h.upper(), a["history"])) if str(r.get("downloadId", "")).lower() == h]
+        if records:
+            grabbed = {r.get(a["unit"]) for r in records if r.get("eventType") == "grabbed"}
+            imported = {r.get(a["unit"]) for r in records if r.get("eventType") == "downloadFolderImported"}
+            title = next((r[a["title"]].get("title", "") for r in records if r.get(a["title"])), "")
+            return title, {"%s:%s" % (name, r[a["id"]]) for r in records if r.get(a["id"])}, bool(grabbed) and grabbed <= imported
+    return "", set(), False
+
+
+def dl_limit_met(t):
+    """qBittorrent's own ratio or seeding-time limit (minutes) is reached; below 0 means there is none."""
+    ratio, minutes = t.get("max_ratio"), t.get("max_seeding_time")
+    return ((ratio is not None and ratio >= 0 and (t.get("ratio") or 0) >= ratio)
+            or (minutes is not None and minutes >= 0 and (t.get("seeding_time") or 0) >= minutes * 60))
+
+
+def dl_private(call, t):
+    """Unknown counts as private, except for a magnet still fetching its metadata (nothing was downloaded from anyone)."""
+    value = t.get("private", t.get("is_private"))   # qBittorrent 5; older ones say it in the properties
+    if value is None:
+        try:
+            props = json.loads(call("torrents/properties?hash=" + t["hash"]))
+            value = props.get("is_private", props.get("isPrivate"))
+        except Exception:
+            pass
+    return t.get("state") != "metaDL" if value is None else bool(value)
+
+
+def dl_unwanted(call, h):
+    """The name of a program or script inside a download, or ''. No answer is not 'none': DlError."""
+    try:
+        names = [str(f["name"]) for f in json.loads(call("torrents/files?hash=" + h))]
+    except Exception as e:
+        raise DlError(qbit_error(e)) from None
+    return next((n.rpartition("/")[2] for n in names if os.path.splitext(n)[1].lower() in DL_BAD_EXT), "")
+
+
+def dl_paths(torrents):
+    """hash -> where its files are. A magnet without its file list has none yet."""
+    return {h: str(t["content_path"]).replace("\\", "/").rstrip("/") for h, t in torrents.items()
+            if t.get("content_path") and t.get("state") not in ("metaDL", "forcedMetaDL")}
+
+
+def dl_shared(paths, h):
+    """Whether another download's files are at, inside or around this one's: removing this one with its data could take them."""
+    mine = paths.get(h)
+    return bool(mine) and any(k != h and (p == mine or p.startswith(mine + "/") or mine.startswith(p + "/")) for k, p in paths.items() if p)
+
+
+def dl_restart(memory, now):
+    """After a check that could not judge, or a gap between checks: nothing was watched, so strikes and both 24-hour
+    counts start again."""
+    for seen in memory.values():
+        seen.update(strikes=0, moved=now)
+        seen.pop("sample", None)
+        seen.pop("slow_since", None)
+
+
+def dl_kept():
+    """The kept downloads and titles. An unreadable list stops the check: nothing that was kept may be removed."""
+    return {k: v for k, v in ignored_book().items() if v.get("lib") == "downloads"}
+
+
+def dl_keeping(book, t, titles, rule):
+    """(how it is kept, whether 'rule' must leave it alone, the keys that Stop ignoring takes)."""
+    tag = "keep" in [x.strip().lower() for x in str(t.get("tags", "")).split(",")]
+    keys = [k for k in ["qbit:" + t["hash"].lower(), *sorted(titles)] if k in book]
+    held = tag or any(not book[k].get("rules") or rule in book[k]["rules"] for k in keys)
+    by = "tag" if tag else "title" if any(not k.startswith("qbit:") for k in keys) else "download" if keys else ""
+    return by, held, keys
+
+
+def dl_age(seconds):
+    days = int(seconds // 86400)
+    return "%d day%s" % (days, "" if days == 1 else "s") if days else "%d h" % (seconds // 3600) if seconds >= 3600 else "%d min" % (seconds // 60)
+
+
+def dl_state_word(t):
+    state, progress = str(t.get("state", "")), "%d%%" % (100 * (t.get("progress") or 0))
+    for word, states in (("downloading " + progress, ("downloading",)), ("seeding", ("uploading", "stalledUP", "forcedUP", "queuedUP")),
+                         ("finished", ("pausedUP", "stoppedUP")), ("paused at " + progress, ("pausedDL", "stoppedDL")), ("queued", ("queuedDL",)),
+                         ("forced, " + progress, ("forcedDL", "forcedMetaDL")), ("checking", ("checkingDL", "checkingUP", "checkingResumeData")),
+                         ("stalled", ("stalledDL",)), ("getting metadata", ("metaDL",))):
+        if state in states:
+            return word
+    return state or "unknown state"
+
+
+def dl_rows(snap, prefs, memory, book, now, scheduled):
+    """Judge every download. 'memory' (hash -> what earlier checks saw) is brought up to date; strikes are only added by a
+    scheduled check with the automation on."""
+    rules, auto = prefs["dlRules"], prefs["dlAuto"] and not READ_ONLY
+    call, info = snap["qbit"], snap["info"]
+    busy = False   # no download is called slow while the line is full or qBittorrent is throttled
+    if rules["slow"]["on"]:
+        try:
+            limit = info.get("dl_rate_limit") or 0
+            busy = call("transfer/speedLimitsMode").strip() == b"1" or (limit > 0 and (info.get("dl_info_speed") or 0) > 0.8 * limit)
+        except Exception:
+            busy = True
+    paths = dl_paths(snap["torrents"])
+    rows = []
+    for h, t in snap["torrents"].items():
+        recs, state = snap["queue"].get(h, []), str(t.get("state", ""))
+        done, incomplete = int(t.get("completed") or 0), float(t.get("progress") or 0) < 1
+        seen, progressed = memory.get(h), False
+        if seen is None:   # 'since' is what is shown (qBittorrent's last activity), 'moved' only what the cleaner watched itself
+            since = max(int(t.get("added_on") or 0), int(t.get("last_activity") or 0))
+            seen = memory[h] = {"done": done, "moved": now, "since": since if state in DL_ACTIVE and 0 < since <= now else now, "rule": "", "strikes": 0}
+        else:
+            progressed = done > seen["done"]
+            if progressed or state not in DL_ACTIVE:
+                seen["moved"] = seen["since"] = now
+            seen["done"] = done
+        age, watched = now - seen.get("since", seen["moved"]), now - seen["moved"]
+        speed, sample = None, seen.get("sample")
+        if rules["slow"]["on"] and state == "downloading" and sample and now > sample[0]:   # the average since the last scheduled check
+            speed = max(0, done - sample[1]) / (now - sample[0])
+        if scheduled:
+            seen["sample"] = [now, done]
+
+        rule = ("blocked" if any(dl_blocked(r) for _, r in recs) else
+                "missing" if state == "missingFiles" else
+                "error" if state == "error" else   # disk full, lost mount: not the release's fault
+                "failed" if any(r.get("trackedDownloadState") in ("failed", "failedPending") or r.get("status") == "failed" for _, r in recs) else
+                "stalled" if incomplete and state == "stalledDL" else
+                "metadata" if incomplete and state == "metaDL" else
+                "slow" if incomplete and speed is not None and not busy and speed < rules["slow"]["kbps"] * 1024 else
+                "seeding" if state in ("pausedUP", "stoppedUP") and not recs and dl_limit_met(t) else "")
+        titles, imported = dl_titles(recs), False
+        name = next((r[ARRS[a]["title"]].get("title", "") for a, r in recs if r.get(ARRS[a]["title"])), "")
+        if rule == "seeding":
+            name, titles, imported = dl_history(snap["arrs"], h)
+        unknown = bool(snap["arrs"]) and not titles and (bool(recs) or incomplete or rule == "seeding")
+        bad = dl_unwanted(call, h) if (incomplete or recs or rule == "seeding") and state != "metaDL" else ""
+        if not rule:
+            rule = "unwanted" if bad else "unknown" if unknown and age >= DL_LISTED_AFTER else ""
+        private = dl_private(call, t) if rule in rules else bool(t.get("private", t.get("is_private")))
+        shared = dl_shared(paths, h)
+        by, held, keys = dl_keeping(book, t, titles, rule)
+
+        why = ("" if rule not in rules else
+               "not in Sonarr or Radarr" if unknown else
+               "unwanted files" if bad else
+               "this rule is off" if not rules[rule]["on"] else
+               "private torrent" if private and not prefs["dlPrivate"] else
+               "another download uses the same files" if shared else
+               "already downloaded" if rule == "failed" and not incomplete else
+               "import not confirmed" if rule == "seeding" and not imported else
+               "not in a queue" if rule != "seeding" and not recs else "")
+        would = rule in rules and not why and not held
+
+        if not auto:
+            seen["strikes"] = 0
+        elif scheduled:
+            counts = would and rule != "seeding" and not (progressed and rule != "slow")
+            seen["strikes"] = (seen["strikes"] + 1 if seen["rule"] == rule else 1) if counts else 0
+            seen["rule"] = rule
+        elif held or (progressed and seen["rule"] != "slow"):
+            seen["strikes"] = 0
+        if not auto:
+            seen.pop("slow_since", None)
+        elif scheduled:
+            if rule == "slow":
+                seen.setdefault("slow_since", now)
+            else:
+                seen.pop("slow_since", None)
+        long_enough = rule == "seeding" or (would and seen["strikes"] >= rules[rule]["strikes"] and
+                                           (now - seen.get("slow_since", now) >= DL_SLOW_HOURS * 3600 if rule == "slow" else watched >= rules[rule]["hours"] * 3600))
+        due = bool(auto and scheduled and would and long_enough)
+
+        message = dl_message(recs) if rule in ("blocked", "failed", "error") else ""
+        seeds = t.get("num_complete", -1)
+        seeds = seeds if seeds is not None and seeds >= 0 else t.get("num_seeds") or 0
+        problem = {"stalled": "stalled %s, %d seed%s" % (dl_age(age), seeds, "" if seeds == 1 else "s"),
+                   "metadata": "stuck getting metadata %s" % dl_age(age),
+                   "failed": "download failed" + (": " + message if message else ""),
+                   "error": "qBittorrent reports an error" + (": " + message if message else ""),
+                   "slow": "slow, %d KB/s" % ((speed or 0) // 1024),
+                   "blocked": "waiting to import" + (": " + message if message else ""),
+                   "missing": "files are missing",
+                   "seeding": "done seeding, ratio %.1f" % (t.get("ratio") or 0),
+                   "unwanted": "unwanted file: " + bad,
+                   "unknown": dl_state_word(t) + ", not in Sonarr or Radarr"}.get(rule) or dl_state_word(t)
+        plan = ("" if not rule else "keeps trying" if held else
+                ("would remove" if rule == "seeding" else "would remove, search again") if would else
+                "you decide" + (" (%s)" % why if why else ""))
+        rows.append({"id": h, "name": name or str(t.get("name", h)), "file": str(t.get("name", "")), "rule": rule, "problem": problem, "plan": plan,
+                     "attention": bool(rule) and not held and (rule not in ("stalled", "metadata") or age >= DL_LISTED_AFTER),
+                     "private": private, "kept": by if held else "", "keys": keys, "titles": sorted(titles), "shared": shared,
+                     "progress": round(float(t.get("progress") or 0), 3), "size": int(t.get("size") or 0),
+                     "can": {"import": rule == "blocked", "search": bool(dl_titles(recs)) and not by and not shared, "remove": not by}, "due": due})
+    rows.sort(key=lambda r: (not r["attention"], r["name"].lower(), r["file"]))
+    return rows
+
+
+def dl_search_again(snap, h):
+    """Sonarr or Radarr remove it with its data and block the release; their "Redownload Failed" setting then searches again."""
+    name, record = next((n, r) for n, r in snap["queue"][h] if r.get(ARRS[n]["id"]))
+    arr_send(*snap["arrs"][name], "DELETE", "queue/%d?removeFromClient=true&blocklist=true&skipRedownload=false" % int(record["id"]))
+
+
+def dl_delete(snap, h, files):
+    snap["qbit"]("torrents/delete", {"hashes": h, "deleteFiles": "true" if files else "false"})
+
+
+def dl_reannounce(call, hashes):
+    """Ask the trackers for peers again. Never fails anything."""
+    if hashes:
+        try:
+            call("torrents/reannounce", {"hashes": "|".join(hashes)})
+        except Exception as e:
+            log.warning("downloads: reannounce did not work: %s", str(e)[:160])
+
+
+def dl_note(store, how, what, name, why):
+    store.setdefault("log", []).insert(0, {"when": datetime.datetime.now().strftime("%d %b %Y %H:%M"), "how": how, "what": what, "name": name, "why": why})
+    del store["log"][100:]
+    log.info("downloads (%s): %s: %s (%s)", how, what, printable(name), printable(why))
+
+
+def dl_auto(snap, rows, store):
+    """Act on what is due, a few at most. The switch and the kept list are read again right before each one."""
+    tried = 0
+    for row in [r for r in rows if r["due"]]:
+        if tried >= DL_MAX_REMOVE or not settings()["dlAuto"]:
+            break
+        tried += 1
+        h = row["id"]
+        try:
+            with LOCK:   # a Keep pressed meanwhile is either seen here or waits until this one is done
+                if dl_keeping(dl_kept(), snap["torrents"][h], row["titles"], row["rule"])[1]:
+                    continue
+                if row["rule"] == "seeding":
+                    dl_delete(snap, h, True)
+                else:
+                    dl_search_again(snap, h)
+        except Exception as e:
+            log.warning("downloads: could not remove %s: %s", printable(row["name"]), str(e)[:200])
+            continue
+        dl_note(store, "automatic", "removed" if row["rule"] == "seeding" else "removed and blocked, search again", row["file"], row["problem"])
+        store["torrents"].pop(h, None)
+        rows.remove(row)
+    dl_reannounce(snap["qbit"], [r["id"] for r in rows if r["kept"] and r["rule"] in ("stalled", "metadata") and not r["private"]])
+
+
+def dl_look(scheduled):
+    prefs, now = settings(), time.time()
+    book, snap = dl_kept(), dl_fetch()
+    store = read_json("downloads.json", {})
+    memory = store.get("torrents", {})
+    if scheduled and now - store.get("last", 0) > 3 * prefs["dlEvery"] * 60:   # the app was down, or checks stopped
+        dl_restart(memory, now)
+    rows = dl_rows(snap, prefs, memory, book, now, scheduled)
+    store["torrents"] = {h: seen for h, seen in memory.items() if h in snap["torrents"]}
+    if scheduled:
+        store["last"] = now
+        if prefs["dlAuto"] and not READ_ONLY:
+            dl_auto(snap, rows, store)
+    write_json("downloads.json", store)
+    stalled = [r["name"] for r in rows if r["rule"] == "stalled" and r["attention"]]
+    waiting = sum(1 for h, recs in snap["queue"].items() if h in snap["torrents"]
+                  and any(r.get("trackedDownloadState") in ("importPending", "importBlocked") or dl_blocked(r) for _, r in recs))
+    DL.update(error="", items=rows, summary={"stalled": len(stalled), "stalledTitles": stalled, "waitingImport": waiting,
+                                             "queued": sum(t.get("state") == "queuedDL" for t in snap["torrents"].values())})
+
+
+def dl_check(scheduled=False):
+    with DL_LOCK:
+        DL["queued"] = False
+        try:
+            dl_look(scheduled)
+        except Exception as e:
+            if not isinstance(e, DlError):
+                log.exception("downloads check problem")
+            error = str(e) if isinstance(e, DlError) else "the check did not work: see Settings > Logs"
+            if error != DL["error"]:
+                log.warning("downloads: nothing judged: %s", error)
+            DL.update(error=error, items=[], summary=None)
+            store = read_json("downloads.json", {})
+            if store.get("torrents"):
+                dl_restart(store["torrents"], time.time())   # an outage must not add up to a removal
+                write_json("downloads.json", store)
+        DL["checked"] = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def start_dl_check():
+    """A check in the background (never a removal). One may wait behind the running one, no more."""
+    if not DL["queued"]:
+        DL["queued"] = True
+        threading.Thread(target=dl_check, daemon=True).start()
+
+
+def downloads_scheduler():
+    last = None
+    while True:
+        try:
+            if secret("qbitUrl") and (last is None or time.monotonic() - last >= settings()["dlEvery"] * 60):
+                last = time.monotonic()
+                dl_check(True)
+        except Exception:
+            log.exception("downloads scheduler problem")
+        time.sleep(30)
+
+
+def downloads_view():
+    """GET /api/downloads, for the page and for scripts ('summary'). The counts are null when nothing could be judged."""
+    empty = {"stalled": None, "stalledTitles": [], "waitingImport": None, "queued": None}
+    return {"connected": {"qbit": bool(secret("qbitUrl")), "sonarr": bool(arr_set("sonarr")), "radarr": bool(arr_set("radarr"))},
+            "auto": settings()["dlAuto"], "readOnly": READ_ONLY, "running": DL["queued"] or DL_LOCK.locked(), "checked": DL["checked"], "error": DL["error"],
+            "summary": {"ok": DL["summary"] is not None, "checked": DL["checked"], **(DL["summary"] or empty)},
+            "items": [{k: v for k, v in r.items() if k not in ("due", "titles", "shared")} | {"titled": bool(r["titles"])} for r in DL["items"]],
+            "log": read_json("downloads.json", {}).get("log", [])[:20]}
+
+
+def dl_import(snap, h):
+    """Sonarr or Radarr's own manual import, only when every video has one certain match."""
+    recs = snap["queue"].get(h, [])
+    if not any(dl_blocked(r) for _, r in recs):
+        raise DlError("it is not waiting to be imported")
+    name = recs[0][0]
+    a, label = ARRS[name], name.title()
+    wanted, units = ({r.get(a[k]) for n, r in recs if n == name} - {None, 0} for k in ("id", "unit"))
+    unsure = DlError("%s cannot match every file for certain: import it there by hand" % label)
+    if len(wanted) != 1 or any(n != name for n, _ in recs):
+        raise unsure
+    try:
+        found = arr_get(*snap["arrs"][name], "manualimport?downloadId=%s&filterExistingFiles=false" % h.upper())
+    except Exception as e:
+        raise DlError(arr_error(e, name)) from None
+    files, taken, rejected = [], set(), ""
+    for f in found:
+        path = str(f.get("path", ""))
+        base = path.replace("\\", "/").rpartition("/")[2]
+        if os.path.splitext(base)[1].lower() not in VIDEO or SAMPLE.search(base):
+            continue
+        if f.get("rejections"):
+            rejected = rejected or str(f["rejections"][0].get("reason", ""))[:200]
+            continue
+        if name == "sonarr":
+            title = (f.get("series") or {}).get("id")
+            covers = {e.get("id") for e in f.get("episodes") or []}
+        else:
+            title = (f.get("movie") or {}).get("id")
+            covers = {title}
+        if title not in wanted or not covers or not covers <= units or covers & taken or not ((f.get("quality") or {}).get("quality") or {}).get("id"):
+            raise unsure
+        taken |= covers
+        entry = {k: f[k] for k in ("path", "folderName", "quality", "languages", "releaseGroup", "indexerFlags", "releaseType") if f.get(k) is not None}
+        entry["downloadId"] = h.upper()
+        entry.update({"seriesId": title, "episodeIds": sorted(covers)} if name == "sonarr" else {"movieId": title})
+        files.append(entry)
+    if not files:
+        raise DlError("%s offers no file to import%s" % (label, ": " + rejected if rejected else ""))
+    try:
+        arr_send(*snap["arrs"][name], "POST", "command", {"name": "ManualImport", "importMode": "auto", "files": files})
+    except Exception as e:
+        raise DlError(arr_error(e, name)) from None
+    return "asked %s to import %d file%s" % (label, len(files), "" if len(files) == 1 else "s")
+
+
+def dl_act(what, ids):
+    """The buttons of the Downloads page. Everything is read again first: the page may be old."""
+    if what not in ("import", "search", "remove", "resume") or not isinstance(ids, list):
+        return {"done": 0, "errors": ["reload the page and try again"]}
+    with DL_LOCK:
+        try:
+            book, snap = dl_kept(), dl_fetch()
+        except DlError as e:
+            return {"done": 0, "errors": ["Nothing was done: %s" % e]}
+        rows = {r["id"]: r for r in DL["items"]}
+        store = read_json("downloads.json", {})
+        done, errors, gone = 0, [], set()
+        for h in dict.fromkeys(i for i in ids if isinstance(i, str)):
+            t = snap["torrents"].get(h)
+            if not t:
+                errors.append("That download is gone: press Check now")
+                continue
+            recs, label = snap["queue"].get(h, []), str(t.get("name", h))
+            by = dl_keeping(book, t, dl_titles(recs) | set(rows.get(h, {}).get("titles", [])), "")[0]
+            try:
+                if what == "import":
+                    said = dl_import(snap, h)
+                elif what == "resume":
+                    try:
+                        snap["qbit"]("torrents/start", {"hashes": h})
+                    except urllib.error.HTTPError as e:
+                        if e.code != 404:   # qBittorrent 4 calls it resume
+                            raise
+                        snap["qbit"]("torrents/resume", {"hashes": h})
+                    said = "resumed"
+                    dl_restart({h: s for h, s in store.get("torrents", {}).items() if h == t["hash"].lower()}, time.time())
+                elif by:
+                    raise DlError("it has the keep tag in qBittorrent" if by == "tag" else "it is kept: press Stop ignoring first")
+                elif what == "search":
+                    if not dl_titles(recs):
+                        raise DlError("Sonarr and Radarr do not have it in their queue: use Remove, keep files")
+                    if dl_shared(dl_paths(snap["torrents"]), h):
+                        raise DlError("another download uses the same files: use Remove, keep files")
+                    dl_search_again(snap, h)
+                    said = "removed and blocked, search again"
+                else:
+                    dl_delete(snap, h, False)
+                    said = "removed, files kept"
+            except Exception as e:
+                errors.append("%s: %s" % (label, e if isinstance(e, DlError) else seerr_error_text(e, "qBittorrent, Sonarr or Radarr")))
+                continue
+            done += 1
+            if what in ("search", "remove"):
+                gone.add(h)
+            dl_note(store, "you", said, label, rows.get(h, {}).get("problem", ""))
+        if done:
+            write_json("downloads.json", store)
+            DL["items"] = [r for r in DL["items"] if r["id"] not in gone]
+    if done:
+        start_dl_check()
+    return {"done": done, "errors": errors[:20]}
+
+
+def dl_ignore(ids, title, rules):
+    """Keep: the automation leaves these alone (this download, or every download of its show or film), for every rule or
+    only the ones named. An id that is already a kept key only gets new rules."""
+    if not isinstance(ids, list):
+        return {"done": 0, "errors": ["reload the page and try again"]}
+    chosen = [r for r in DL_RULES if isinstance(rules, list) and r in rules]
+    if len(chosen) == len(DL_RULES):
+        chosen = []   # every rule
+    rows = {r["id"]: r for r in DL["items"]}
+    done, errors, keys, quiet = 0, [], [], []
+    said = {"rules": chosen, "cat": ", ".join(chosen) if chosen else "every rule"}
+    with LOCK:
+        book = ignored_book()
+        for i in [i for i in ids if isinstance(i, str)]:
+            if book.get(i, {}).get("lib") == "downloads":
+                book[i].update(said)
+                done += 1
+                continue
+            row = rows.get(i)
+            new = (row["titles"] if title else ["qbit:" + i]) if row else []
+            if not new:
+                errors.append("Only this download can be kept: Sonarr and Radarr do not know it" if row else "That download is gone: press Check now")
+                continue
+            for k in new:
+                book[k] = {"lib": "downloads", "group": row["name"], "name": "every download of this title" if title else row["file"],
+                           "when": datetime.date.today().isoformat(), **said}
+            keys += new
+            done += 1
+            if row["rule"] in ("stalled", "metadata") and not row["private"]:
+                quiet.append(i)
+        write_json("ignored.json", book)
+    log.info("ignore: %d downloads", done)
+    if quiet and not READ_ONLY:   # kept and stalled: ask the trackers once now; each scheduled check asks again
+        def ask():
+            try:
+                dl_reannounce(qbit_client(secret("qbitUrl"), secret("qbitUser"), secret("qbitPassword")), quiet)
+            except Exception as e:
+                log.warning("downloads: reannounce did not work: %s", str(e)[:160])
+        threading.Thread(target=ask, daemon=True).start()
+    start_dl_check()
+    return {"done": done, "errors": errors[:20], "keys": keys}
+
+
+# --- remove: a title you did not like, deleted everywhere (only when you ask) --------------------
+# The list comes from Sonarr and Radarr. Everything about a title is looked up BEFORE anything is deleted; then Sonarr or
+# Radarr remove it (with their recycle bin, if one is set), and only after that the download copies, Seerr and Plex.
+# See docs/remove.md.
+REMOVE_LOCK = threading.Lock()
+REMOVE_MAX = 20
+REMOVE_WAIT = 15   # seconds for Sonarr or Radarr to finish deleting a folder
+REMOVE_KINDS = {"tv": ("sonarr", "series", "tvdbId", "tvdb"), "movies": ("radarr", "movie", "tmdbId", "tmdb")}
+
+
+def remove_items():
+    """(every show and film Sonarr and Radarr have, newest first; what could not be read)."""
+    items, errors = [], []
+    for kind, (name, path, ident, _) in REMOVE_KINDS.items():
+        conn = arr_set(name)
+        if not conn:
+            continue
+        try:
+            for r in arr_get(*conn, path):
+                if not r.get(ident):
+                    continue
+                stats = r.get("statistics") or {}
+                items.append({"id": "%s:%s" % (kind, int(r[ident])), "kind": kind, "arrId": int(r["id"]), "title": str(r.get("title", "")),
+                              "year": r.get("year") or "", "added": str(r.get("added", "")), "path": str(r.get("path", "")),
+                              "tmdb": r.get("tmdbId"), "size": int(stats.get("sizeOnDisk", r.get("sizeOnDisk", 0)) or 0),
+                              "files": int(stats.get("episodeFileCount", 1 if r.get("hasFile") else 0) or 0),
+                              "seasons": int(stats.get("seasonCount", 0) or 0)})
+        except Exception as e:
+            errors.append(arr_error(e, name))
+    return sorted(items, key=lambda i: i["added"], reverse=True), errors
+
+
+def remove_label(i):
+    year = "(%s)" % i["year"]   # some titles carry the year already
+    return "%s %s" % (i["title"], year) if i["year"] and not i["title"].endswith(year) else i["title"]
+
+
+def plex_index():
+    """{item id: Plex's entry}, matched by the tvdb or tmdb number only, never by name. None when Plex is not set up."""
+    url, token = address_and_key("plexUrl", "plexToken")
+    if not url or not token:
+        return None
+    head = {"Accept": "application/json", "X-Plex-Token": token}
+    found = {}
+    for section in json.loads(fetch(url + "/library/sections", headers=head))["MediaContainer"].get("Directory", []):
+        kind = {"movie": "movies", "show": "tv"}.get(section.get("type"))
+        if not kind:
+            continue
+        listed = json.loads(fetch("%s/library/sections/%s/all?includeGuids=1" % (url, urllib.parse.quote(str(section["key"]))),
+                                  limit=50 * MB, headers=head, timeout=60))["MediaContainer"].get("Metadata", [])
+        prefix = REMOVE_KINDS[kind][3] + "://"
+        for m in listed:
+            for guid in m.get("Guid", []):
+                if str(guid.get("id", "")).startswith(prefix):
+                    found.setdefault("%s:%s" % (kind, guid["id"][len(prefix):]), []).append(m)
+    return found
+
+
+def plex_watched(kind, entries):
+    if not entries:
+        return None, None
+    if kind == "movies":
+        return int(any(m.get("viewCount") for m in entries)), 1
+    return max(int(m.get("viewedLeafCount") or 0) for m in entries), max(int(m.get("leafCount") or 0) for m in entries)
+
+
+def remove_view():
+    """GET /api/remove."""
+    items, errors = remove_items()
+    try:
+        plex = plex_index() or {}
+    except Exception as e:
+        plex = {}
+        errors.append(seerr_error_text(e, "Plex") + ": what you have watched is not shown")
+    try:
+        book = ignored_book()
+    except DlError as e:
+        book = {}
+        errors.append(str(e))
+    out = []
+    for i in items:
+        watched, episodes = plex_watched(i["kind"], plex.get(i["id"]))
+        out.append({k: i[k] for k in ("id", "kind", "title", "year", "added", "size", "files", "seasons")}
+                   | {"watched": watched, "episodes": episodes, "kept": "remove:" + i["id"] in book})
+    return {"items": out, "errors": errors, "connected": {n: bool(arr_set(n)) for n in ARRS}, "readOnly": READ_ONLY,
+            "log": read_json("remove.json", [])[:20]}
+
+
+def under(path, folder):
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def download_copy(path, ctx):
+    """A file Sonarr or Radarr imported from, if it is still there and is safe to delete: inside the download folder, and
+    not in a library, in Junk or in a recycle bin (links and '..' are resolved first)."""
+    if not path:
+        return None
+    real = os.path.realpath(path)
+    if not under(real, ctx["downloads"]) or real == ctx["downloads"] or any(under(real, n) for n in ctx["never"]) or not os.path.isfile(real):
+        return None
+    return real
+
+
+def remove_context(chosen):
+    """What all the chosen titles share: the connections and every torrent with its files. Raises DlError: then nothing is deleted."""
+    ctx = {"arrs": {n: arr_set(n) for n in ARRS if arr_set(n)}, "qbit": None, "torrents": {}, "files": {}, "notes": [],
+           "downloads": os.path.realpath(os.path.join(DATA, os.environ.get("DOWNLOADS_DIR", "torrents")))}
+    ctx["ids"] = {(REMOVE_KINDS[i["kind"]][0], i["arrId"]) for i in chosen}
+    url = secret("qbitUrl")
+    if url:
+        try:
+            ctx["qbit"] = qbit_client(url, secret("qbitUser"), secret("qbitPassword"))
+            ctx["torrents"] = {t["hash"].lower(): t for t in json.loads(ctx["qbit"]("torrents/info"))}
+            for h, t in ctx["torrents"].items():   # the exact files: a folder name says nothing about who else is in it
+                names = [f["name"] for f in json.loads(ctx["qbit"]("torrents/files?hash=" + h))]
+                ctx["files"][h] = {os.path.realpath(os.path.join(base, n)) for base in (t.get("save_path"), t.get("download_path")) if base for n in names}
+        except Exception as e:
+            raise DlError(qbit_error(e)) from None
+    else:
+        ctx["notes"].append("qBittorrent is not connected: torrents and download copies are left where they are")
+    never = [os.path.join(DATA, folder) for folder in LIBRARIES.values()] + [JUNK]
+    ctx["recycle"] = {}
+    for name, conn in ctx["arrs"].items():
+        try:
+            media = arr_get(*conn, "config/mediamanagement", 30)
+        except Exception as e:
+            raise DlError(arr_error(e, name)) from None
+        folder = str(media.get("recycleBin") or "")
+        ctx["recycle"][name] = int(media.get("recycleBinCleanupDays") or 0) or -1 if folder else 0   # -1: kept until emptied
+        if folder:
+            never.append(folder)
+    ctx["never"] = [os.path.realpath(n) for n in never]
+    try:
+        ctx["plex"] = plex_index()
+    except Exception as e:
+        ctx["plex"] = None
+        ctx["notes"].append(seerr_error_text(e, "Plex") + ": what you have watched is not known")
+    return ctx
+
+
+VIDEO_EXT = (".mkv", ".mp4", ".avi", ".m4v", ".ts", ".mov", ".wmv", ".mpg", ".iso", ".m2ts")
+
+
+def remove_plan(i, ctx):
+    """Everything known about one title, before anything is touched. Raises when Sonarr or Radarr cannot say."""
+    name, path, _, _ = REMOVE_KINDS[i["kind"]]
+    conn, key = ctx["arrs"][name], ARRS[name]["id"]
+    try:
+        history = arr_get(*conn, "history/%s?%s=%d" % (path, key, i["arrId"]))
+        queue = arr_pages(name, conn, "queue?" + ARRS[name]["queue"])
+    except DlError:
+        raise
+    except Exception as e:
+        raise DlError(arr_error(e, name)) from None
+    linked = {str(r.get("downloadId") or "").lower() for r in history + [q for q in queue if q.get(key) == i["arrId"]]}
+    imported = {os.path.realpath(x) for x in ((r.get("data") or {}).get("droppedPath") for r in history) if x}
+    copies = {c for c in (download_copy(x, ctx) for x in imported) if c} if ctx["qbit"] else set()
+    torrents, notes = [], []
+    for h in sorted(ctx["torrents"]):
+        files = ctx["files"].get(h, set())
+        if h not in linked and not files & copies:
+            continue
+        label = str(ctx["torrents"][h].get("name", h))
+        owners = {(name, i["arrId"])}
+        for other, other_conn in ctx["arrs"].items():
+            records = arr_pages(other, other_conn, "history?downloadId=%s" % h.upper())
+            owners |= {(other, r.get(ARRS[other]["id"])) for r in records if str(r.get("downloadId", "")).lower() == h}
+        why = ""
+        if not owners <= ctx["ids"]:
+            why = "also holds another title"
+        elif h not in linked and any(f.lower().endswith(VIDEO_EXT) and f not in imported for f in files):
+            why = "holds videos that did not come from this title"
+        elif any(under(f, n) for f in files for n in ctx["never"]):
+            why = "has files inside a library or a recycle bin"
+        if why:
+            notes.append("the torrent %s %s: it stays" % (printable(label), why))
+        else:
+            torrents.append({"hash": h, "name": label, "owners": owners, "size": int(ctx["torrents"][h].get("total_size") or ctx["torrents"][h].get("size") or 0)})
+    in_a_torrent = set().union(*ctx["files"].values()) if ctx["files"] else set()
+    copies = sorted(copies - in_a_torrent)   # a torrent's files go with the torrent, or stay with it
+    seerr = None
+    if secret("seerrUrl") and secret("seerrKey") and i["tmdb"]:
+        try:
+            info = seerr_api("GET", "/%s/%d" % ("tv" if i["kind"] == "tv" else "movie", int(i["tmdb"])), timeout=20).get("mediaInfo")
+            seerr = info.get("id") if info else None
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                notes.append(seerr_error_text(e) + ": its entry stays")
+        except Exception as e:
+            notes.append(seerr_error_text(e) + ": its entry stays")
+    return {"item": i, "torrents": torrents, "copies": copies, "seerr": seerr, "plex": (ctx["plex"] or {}).get(i["id"], []),
+            "recycleDays": ctx["recycle"][name], "errors": notes}
+
+
+def remove_untied(going, ctx):
+    """Of these torrents, the ones that share no file with a torrent that stays."""
+    while True:
+        tied = {h for h in going if any(ctx["files"].get(h, set()) & ctx["files"].get(o, set()) for o in ctx["torrents"] if o not in going)}
+        if not tied:
+            return going
+        going = going - tied
+
+
+def remove_plans(chosen, ctx):
+    """(a plan per title, their fingerprint). A torrent that shares a file with a torrent that stays, stays too."""
+    plans = [remove_plan(i, ctx) for i in chosen]
+    going = remove_untied({t["hash"] for p in plans for t in p["torrents"]}, ctx)
+    for p in plans:
+        p["errors"] += ["the torrent %s shares files with a torrent that stays: it stays" % printable(t["name"]) for t in p["torrents"] if t["hash"] not in going]
+        p["torrents"] = [t for t in p["torrents"] if t["hash"] in going]
+    seen = [[p["item"]["id"], p["item"]["path"], p["item"]["files"], p["item"]["size"], p["recycleDays"], p["copies"], [[t["hash"], sorted(ctx["files"].get(t["hash"], ()))] for t in p["torrents"]]] for p in plans]
+    return plans, hashlib.sha256(json.dumps(seen).encode()).hexdigest()
+
+
+def remove_chosen(ids):
+    """(the chosen items, why not). Ids are the ones GET /api/remove gave."""
+    if not isinstance(ids, list) or not ids or len(ids) > REMOVE_MAX or not all(isinstance(x, str) for x in ids):
+        return [], "tick between 1 and %d titles" % REMOVE_MAX
+    items, errors = remove_items()
+    if errors:
+        return [], errors[0]
+    listed = {i["id"]: i for i in items}
+    if any(x not in listed for x in ids):
+        return [], "that title is not in Sonarr or Radarr any more: reload the page"
+    book = ignored_book()
+    if any("remove:" + x in book for x in ids):
+        return [], "one of these is kept: stop keeping it first"
+    return [listed[x] for x in dict.fromkeys(ids)], ""
+
+
+def remove_preview(ids):
+    """POST /api/remove-preview: what deleting would touch. Changes nothing."""
+    try:
+        chosen, why = remove_chosen(ids)
+        if why:
+            return {"done": 0, "errors": [why], "plans": []}
+        ctx = remove_context(chosen)
+        planned, token = remove_plans(chosen, ctx)
+        plans = []
+        for p in planned:
+            i = p["item"]
+            watched, episodes = plex_watched(i["kind"], p["plex"])
+            plans.append({"id": i["id"], "name": remove_label(i), "files": i["files"], "size": i["size"], "recycleDays": p["recycleDays"],
+                          "torrents": [{"name": t["name"], "size": t["size"]} for t in p["torrents"]],
+                          "copies": [os.path.relpath(c, DATA).replace(os.sep, "/") for c in p["copies"]],
+                          "copySize": sum(os.path.getsize(c) for c in p["copies"] if os.path.isfile(c)),
+                          "plex": {"watched": watched, "trash": bool(settings()["plexTrash"])} if p["plex"] else None,
+                          "episodes": episodes, "seerr": p["seerr"] is not None, "errors": p["errors"]})
+        return {"done": len(plans), "errors": ctx["notes"], "plans": plans, "token": token}
+    except DlError as e:
+        return {"done": 0, "errors": [str(e)], "plans": []}
+
+
+def remove_from_library(p, ctx):
+    """(did the title leave Sonarr or Radarr?, what to say). Asks again afterwards: an error answer can follow a delete
+    that happened, and the files can take a moment to go."""
+    i = p["item"]
+    name, path, _, _ = REMOVE_KINDS[i["kind"]]
+    failed = ""
+    try:
+        arr_send(*ctx["arrs"][name], "DELETE", "%s/%d?deleteFiles=true" % (path, i["arrId"]))
+    except Exception as e:
+        failed = arr_error(e, name)
+    try:
+        arr_get(*ctx["arrs"][name], "%s/%d" % (path, i["arrId"]), 30)
+        return False, "nothing was removed: " + (failed or "%s still lists it" % name.title())
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            return False, "could not check %s: look there before trying again" % name.title()
+    except Exception:
+        return False, "could not check %s: look there before trying again" % name.title()
+    folder = i["path"].replace("\\", "/").rstrip("/").rpartition("/")[2]
+    if folder in ("", ".", ".."):
+        return True, ""
+    local = os.path.realpath(i["path"])   # Sonarr and Radarr see the same data folder, whichever root folder it is in
+    if not under(local, DATA):
+        local = os.path.join(DATA, LIBRARIES[i["kind"]], folder)
+    until = time.monotonic() + REMOVE_WAIT
+    while os.path.exists(local) and time.monotonic() < until:
+        time.sleep(0.1)
+    return True, "removed from %s, but its folder is still on disk" % name.title() if os.path.exists(local) else ""
+
+
+def remove_delete(ids, token):
+    """POST /api/remove. 'token' is the one the preview gave: if what would be deleted has changed since, nothing is."""
+    if READ_ONLY:
+        return {"done": 0, "errors": ["preview mode: nothing was changed"]}
+    if not REMOVE_LOCK.acquire(blocking=False):
+        return {"done": 0, "errors": ["a removal is already running"]}
+    try:
+        chosen, why = remove_chosen(ids)
+        if why:
+            return {"done": 0, "errors": [why]}
+        ctx = remove_context(chosen)
+        plans, now = remove_plans(chosen, ctx)
+        if token != now:
+            return {"done": 0, "errors": ["something changed since you looked: nothing was deleted, check again"]}
+        errors, gone, left = list(ctx["notes"]), [], {}
+        for p in plans:   # every library entry first: a torrent two titles share goes only when both have gone
+            removed, note = remove_from_library(p, ctx)
+            left[p["item"]["id"]] = p["errors"] + ([note] if note else [])
+            if removed:
+                gone.append(p)
+        owners_gone = {(REMOVE_KINDS[p["item"]["kind"]][0], p["item"]["arrId"]) for p in gone}
+        handled = set()
+        asked = {t["hash"] for p in plans for t in p["torrents"] if t["owners"] <= owners_gone and p in gone}
+        allowed = remove_untied(asked, ctx)   # again: a torrent that now stays protects the files it shares
+        for p in gone:
+            problems = left[p["item"]["id"]]
+            for t in p["torrents"]:
+                if t["hash"] in handled:
+                    continue
+                if not t["owners"] <= owners_gone:
+                    problems.append("the torrent %s stays: it also holds a title that was not removed" % printable(t["name"]))
+                    continue
+                if t["hash"] not in allowed:
+                    problems.append("the torrent %s stays: it shares files with a torrent that stays" % printable(t["name"]))
+                    continue
+                handled.add(t["hash"])
+                try:
+                    ctx["qbit"]("torrents/delete", {"hashes": t["hash"], "deleteFiles": "true"})
+                except Exception as e:
+                    problems.append("the torrent %s stays: %s" % (printable(t["name"]), qbit_error(e)))
+            for c in p["copies"]:
+                try:
+                    if download_copy(c, ctx) == c:   # looked at again, right before it goes
+                        os.remove(c)
+                        parent = os.path.dirname(c)
+                        if parent != ctx["downloads"] and not os.listdir(parent):
+                            os.rmdir(parent)
+                except OSError as e:
+                    problems.append("%s stays: %s" % (printable(os.path.basename(c)), e.strerror or "could not be deleted"))
+            if p["seerr"] is not None:
+                try:
+                    seerr_api("DELETE", "/media/%d" % int(p["seerr"]), timeout=30)
+                except Exception as e:
+                    problems.append("Seerr entry stays: " + seerr_error_text(e))
+        for kind in sorted({p["item"]["kind"] for p in gone if p["plex"]}):   # only asked to rescan: Plex never deletes a file for us
+            errors += plex_scan(kind, settings()["plexTrash"])["errors"]
+        for p in plans:
+            errors += ["%s: %s" % (remove_label(p["item"]), x) for x in left[p["item"]["id"]]]
+        if gone:
+            now_text = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+            entries = [{"when": now_text, "name": remove_label(p["item"]), "size": p["item"]["size"], "left": left[p["item"]["id"]]} for p in gone]
+            for e in entries:
+                log.info("remove: %s", printable(e["name"]))
+            try:
+                write_json("remove.json", (entries + read_json("remove.json", []))[:50])
+            except OSError:
+                errors.append("removed, but the list of what was removed could not be saved")
+        return {"done": len(gone), "errors": errors}
+    except DlError as e:
+        return {"done": 0, "errors": [str(e)]}
+    finally:
+        REMOVE_LOCK.release()
+
+
 # --- optional built-in password login (only when no gate is set) ---------------
 # Precedence: TRUSTED_GATE, then CONFIG/password.json (written by --set-password, read once at start), else refuse all.
 CLOCK = time.monotonic
@@ -2416,6 +3434,10 @@ class Handler(BaseHTTPRequestHandler):
             offset = get.get("offset", "")
             return self.reply(200, json.dumps(languages_view(get.get("view", "fix"), get.get("q", ""),
                                                              int(offset) if re.fullmatch("[0-9]{1,9}", offset) else 0)))
+        if url.path == "/api/remove":
+            return self.reply(200, json.dumps(remove_view()))
+        if url.path == "/api/downloads":
+            return self.reply(200, json.dumps(downloads_view()))
         if url.path == "/api/jobs":
             return self.reply(200, json.dumps(list(JOBS.values())[-5:]))
         if url.path == "/api/all":
@@ -2549,7 +3571,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, "{}")
         if self.path not in ("/api/clienterror",):
             log.info("%s asked %s", user, printable(self.path))
-        looks = ("/api/ignore", "/api/unignore", "/api/secrets", "/api/seerr-test", "/api/sonarr-test", "/api/radarr-test", "/api/audio-preview", "/api/audio-stop")
+        looks = ("/api/ignore", "/api/unignore", "/api/secrets", "/api/seerr-test", "/api/sonarr-test", "/api/radarr-test", "/api/audio-preview", "/api/audio-stop", "/api/qbit-test", "/api/downloads-check", "/api/remove-preview")
         if READ_ONLY and self.path not in looks:  # ignoring is a setting, not a file change
             return self.reply(200, json.dumps({"done": 0, "errors": ["preview mode: nothing was changed"]}))
         try:
@@ -2563,6 +3585,19 @@ class Handler(BaseHTTPRequestHandler):
             write_json("settings.json", clean_settings(body))
             log.info("settings saved")
             return self.reply(200, json.dumps({"done": 1, "errors": []}))
+        if self.path == "/api/qbit-test":
+            return self.reply(200, json.dumps(test_qbit(body)))
+        if self.path in ("/api/remove-preview", "/api/remove"):
+            body = body if isinstance(body, dict) else {}
+            return self.reply(200, json.dumps(remove_preview(body.get("ids")) if self.path.endswith("preview") else remove_delete(body.get("ids"), body.get("token"))))
+        if self.path == "/api/downloads-check":
+            start_dl_check()
+            return self.reply(200, json.dumps({"done": 1, "errors": []}))
+        if self.path == "/api/downloads-act":
+            body = body if isinstance(body, dict) else {}
+            return self.reply(200, json.dumps(dl_act(body.get("do"), body.get("ids"))))
+        if self.path == "/api/ignore" and body.get("lib") == "downloads":
+            return self.reply(200, json.dumps(dl_ignore(body.get("paths"), body.get("title") is True, body.get("rules"))))
         if self.path in ("/api/ignore", "/api/unignore"):
             return self.reply(200, json.dumps(ignore(body.get("lib", ""), body.get("paths", []), self.path == "/api/unignore")))
         if self.path == "/api/split":
@@ -2626,6 +3661,7 @@ if __name__ == "__main__":
     setup_logging()
     threading.Thread(target=scheduler, daemon=True).start()
     threading.Thread(target=seerr_scheduler, daemon=True).start()
+    threading.Thread(target=downloads_scheduler, daemon=True).start()
     load_auth()
     resume_audio()
     log.info("start: gate %s, port %s, data %s, read-only %s, plex %s, schedule %s", ",".join(TRUSTED_GATE) or "-", PORT, DATA, READ_ONLY, bool(secret("plexUrl") and secret("plexToken")), settings()["schedule"]["on"])
