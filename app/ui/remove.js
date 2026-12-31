@@ -4,7 +4,7 @@
 let rmKind='all', rmSort='added', rmFresh=false, rmData=null, rmSeq=0, rmBusy=false, RMP={};
 const rmOn=()=>tab==='remove';
 const rmWord=n=>nf(n,'title');
-const rmName=i=>i.title+(i.year?' ('+i.year+')':'');
+const rmName=i=>i.title+(i.year&&!i.title.endsWith('('+i.year+')')?' ('+i.year+')':'');
 const rmDone=i=>i.watched!=null&&i.episodes>0&&i.watched>=i.episodes;
 const rmShown=()=>(rmData?rmData.items:[]).filter(i=>(rmKind==='all'||i.kind===rmKind)&&(!rmFresh||!rmDone(i))&&rmName(i).toLowerCase().includes(q))
   .sort((a,b)=>rmSort==='size'?b.size-a.size:String(b.added).localeCompare(a.added));

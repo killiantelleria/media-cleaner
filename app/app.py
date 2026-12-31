@@ -2788,7 +2788,8 @@ def remove_items():
 
 
 def remove_label(i):
-    return "%s (%s)" % (i["title"], i["year"]) if i["year"] else i["title"]
+    year = "(%s)" % i["year"]   # some titles carry the year already
+    return "%s %s" % (i["title"], year) if i["year"] and not i["title"].endswith(year) else i["title"]
 
 
 def plex_index():

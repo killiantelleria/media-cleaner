@@ -285,6 +285,10 @@ def test_leftover_in_another_root_folder_is_said():
     r = delete(["tv:11"])
     assert any("still on disk" in e for e in r["errors"]), r
 
+
+def test_year_is_not_said_twice():
+    assert app.remove_label({"title": "Love (2020)", "year": 2020}) == "Love (2020)" and app.remove_label({"title": "Love", "year": 2020}) == "Love (2020)"
+
 tests = [v for k, v in list(globals().items()) if k.startswith("test_")]
 failed = 0
 for t in tests:
