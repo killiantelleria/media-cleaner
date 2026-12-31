@@ -126,6 +126,10 @@ When the same film or episode exists twice, the page marks one copy as "suggeste
 
 Names can lie, and some say nothing: look before you press Clean. Nothing moves until you say so.
 
+## How do I delete a show I did not like from everything at once?
+
+With Sonarr or Radarr connected, the **Remove** page lists your shows and films, newest first, with what you have watched. Tick some and press **Delete everywhere**: it shows what it found in Sonarr or Radarr, qBittorrent, the download folder, Seerr and Plex, says what cannot be undone, and asks you to type DELETE. See [docs/remove.md](docs/remove.md).
+
 ## How do I install it with Docker Compose?
 
 The cleaner can delete files, so it answers nobody until there is a sign-in. Pick one:

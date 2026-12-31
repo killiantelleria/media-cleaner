@@ -2,6 +2,12 @@
 
 All notable changes to this project are listed here, in the style of [Keep a Changelog](https://keepachangelog.com).
 
+## [1.8.0] - 2026-12-31
+
+### Added
+- A Remove page: a show or film you did not like is deleted from Sonarr or Radarr, qBittorrent, the download copies, Seerr and Plex at once, after showing what it found and what cannot be undone. Keep marks titles it never offers. See [docs/remove.md](docs/remove.md).
+- `GET /api/remove`, `POST /api/remove-preview` and `POST /api/remove`.
+
 ## [1.7.0] - 2026-12-27
 
 ### Added

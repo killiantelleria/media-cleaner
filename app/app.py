@@ -929,6 +929,11 @@ def ignore(library, paths, undo=False):
             gone = [p for p in paths if p in book]
             for p in gone:
                 del book[p]
+        elif library == "remove":   # titles the Remove page never offers
+            listed = {"remove:" + i["id"]: i for i in remove_items()[0]}
+            gone = [p for p in paths if p in listed]
+            for p in gone:
+                book[p] = {"lib": library, "group": listed[p]["title"], "name": remove_label(listed[p]), "cat": "other", "when": datetime.date.today().isoformat()}
         else:
             listed = {i["path"]: i for i in (scan(library) if library in LIBRARIES else [])}
             gone = [p for p in paths if p in listed]
@@ -2750,6 +2755,362 @@ def dl_ignore(ids, title, rules):
     return {"done": done, "errors": errors[:20], "keys": keys}
 
 
+# --- remove: a title you did not like, deleted everywhere (only when you ask) --------------------
+# The list comes from Sonarr and Radarr. Everything about a title is looked up BEFORE anything is deleted; then Sonarr or
+# Radarr remove it (with their recycle bin, if one is set), and only after that the download copies, Seerr and Plex.
+# See docs/remove.md.
+REMOVE_LOCK = threading.Lock()
+REMOVE_MAX = 20
+REMOVE_WAIT = 15   # seconds for Sonarr or Radarr to finish deleting a folder
+REMOVE_KINDS = {"tv": ("sonarr", "series", "tvdbId", "tvdb"), "movies": ("radarr", "movie", "tmdbId", "tmdb")}
+
+
+def remove_items():
+    """(every show and film Sonarr and Radarr have, newest first; what could not be read)."""
+    items, errors = [], []
+    for kind, (name, path, ident, _) in REMOVE_KINDS.items():
+        conn = arr_set(name)
+        if not conn:
+            continue
+        try:
+            for r in arr_get(*conn, path):
+                if not r.get(ident):
+                    continue
+                stats = r.get("statistics") or {}
+                items.append({"id": "%s:%s" % (kind, int(r[ident])), "kind": kind, "arrId": int(r["id"]), "title": str(r.get("title", "")),
+                              "year": r.get("year") or "", "added": str(r.get("added", "")), "path": str(r.get("path", "")),
+                              "tmdb": r.get("tmdbId"), "size": int(stats.get("sizeOnDisk", r.get("sizeOnDisk", 0)) or 0),
+                              "files": int(stats.get("episodeFileCount", 1 if r.get("hasFile") else 0) or 0),
+                              "seasons": int(stats.get("seasonCount", 0) or 0)})
+        except Exception as e:
+            errors.append(arr_error(e, name))
+    return sorted(items, key=lambda i: i["added"], reverse=True), errors
+
+
+def remove_label(i):
+    return "%s (%s)" % (i["title"], i["year"]) if i["year"] else i["title"]
+
+
+def plex_index():
+    """{item id: Plex's entry}, matched by the tvdb or tmdb number only, never by name. None when Plex is not set up."""
+    url, token = address_and_key("plexUrl", "plexToken")
+    if not url or not token:
+        return None
+    head = {"Accept": "application/json", "X-Plex-Token": token}
+    found = {}
+    for section in json.loads(fetch(url + "/library/sections", headers=head))["MediaContainer"].get("Directory", []):
+        kind = {"movie": "movies", "show": "tv"}.get(section.get("type"))
+        if not kind:
+            continue
+        listed = json.loads(fetch("%s/library/sections/%s/all?includeGuids=1" % (url, urllib.parse.quote(str(section["key"]))),
+                                  limit=50 * MB, headers=head, timeout=60))["MediaContainer"].get("Metadata", [])
+        prefix = REMOVE_KINDS[kind][3] + "://"
+        for m in listed:
+            for guid in m.get("Guid", []):
+                if str(guid.get("id", "")).startswith(prefix):
+                    found.setdefault("%s:%s" % (kind, guid["id"][len(prefix):]), []).append(m)
+    return found
+
+
+def plex_watched(kind, entries):
+    if not entries:
+        return None, None
+    if kind == "movies":
+        return int(any(m.get("viewCount") for m in entries)), 1
+    return max(int(m.get("viewedLeafCount") or 0) for m in entries), max(int(m.get("leafCount") or 0) for m in entries)
+
+
+def remove_view():
+    """GET /api/remove."""
+    items, errors = remove_items()
+    try:
+        plex = plex_index() or {}
+    except Exception as e:
+        plex = {}
+        errors.append(seerr_error_text(e, "Plex") + ": what you have watched is not shown")
+    try:
+        book = ignored_book()
+    except DlError as e:
+        book = {}
+        errors.append(str(e))
+    out = []
+    for i in items:
+        watched, episodes = plex_watched(i["kind"], plex.get(i["id"]))
+        out.append({k: i[k] for k in ("id", "kind", "title", "year", "added", "size", "files", "seasons")}
+                   | {"watched": watched, "episodes": episodes, "kept": "remove:" + i["id"] in book})
+    return {"items": out, "errors": errors, "connected": {n: bool(arr_set(n)) for n in ARRS}, "readOnly": READ_ONLY,
+            "log": read_json("remove.json", [])[:20]}
+
+
+def under(path, folder):
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def download_copy(path, ctx):
+    """A file Sonarr or Radarr imported from, if it is still there and is safe to delete: inside the download folder, and
+    not in a library, in Junk or in a recycle bin (links and '..' are resolved first)."""
+    if not path:
+        return None
+    real = os.path.realpath(path)
+    if not under(real, ctx["downloads"]) or real == ctx["downloads"] or any(under(real, n) for n in ctx["never"]) or not os.path.isfile(real):
+        return None
+    return real
+
+
+def remove_context(chosen):
+    """What all the chosen titles share: the connections and every torrent with its files. Raises DlError: then nothing is deleted."""
+    ctx = {"arrs": {n: arr_set(n) for n in ARRS if arr_set(n)}, "qbit": None, "torrents": {}, "files": {}, "notes": [],
+           "downloads": os.path.realpath(os.path.join(DATA, os.environ.get("DOWNLOADS_DIR", "torrents")))}
+    ctx["ids"] = {(REMOVE_KINDS[i["kind"]][0], i["arrId"]) for i in chosen}
+    url = secret("qbitUrl")
+    if url:
+        try:
+            ctx["qbit"] = qbit_client(url, secret("qbitUser"), secret("qbitPassword"))
+            ctx["torrents"] = {t["hash"].lower(): t for t in json.loads(ctx["qbit"]("torrents/info"))}
+            for h, t in ctx["torrents"].items():   # the exact files: a folder name says nothing about who else is in it
+                names = [f["name"] for f in json.loads(ctx["qbit"]("torrents/files?hash=" + h))]
+                ctx["files"][h] = {os.path.realpath(os.path.join(base, n)) for base in (t.get("save_path"), t.get("download_path")) if base for n in names}
+        except Exception as e:
+            raise DlError(qbit_error(e)) from None
+    else:
+        ctx["notes"].append("qBittorrent is not connected: torrents and download copies are left where they are")
+    never = [os.path.join(DATA, folder) for folder in LIBRARIES.values()] + [JUNK]
+    ctx["recycle"] = {}
+    for name, conn in ctx["arrs"].items():
+        try:
+            media = arr_get(*conn, "config/mediamanagement", 30)
+        except Exception as e:
+            raise DlError(arr_error(e, name)) from None
+        folder = str(media.get("recycleBin") or "")
+        ctx["recycle"][name] = int(media.get("recycleBinCleanupDays") or 0) or -1 if folder else 0   # -1: kept until emptied
+        if folder:
+            never.append(folder)
+    ctx["never"] = [os.path.realpath(n) for n in never]
+    try:
+        ctx["plex"] = plex_index()
+    except Exception as e:
+        ctx["plex"] = None
+        ctx["notes"].append(seerr_error_text(e, "Plex") + ": what you have watched is not known")
+    return ctx
+
+
+VIDEO_EXT = (".mkv", ".mp4", ".avi", ".m4v", ".ts", ".mov", ".wmv", ".mpg", ".iso", ".m2ts")
+
+
+def remove_plan(i, ctx):
+    """Everything known about one title, before anything is touched. Raises when Sonarr or Radarr cannot say."""
+    name, path, _, _ = REMOVE_KINDS[i["kind"]]
+    conn, key = ctx["arrs"][name], ARRS[name]["id"]
+    try:
+        history = arr_get(*conn, "history/%s?%s=%d" % (path, key, i["arrId"]))
+        queue = arr_pages(name, conn, "queue?" + ARRS[name]["queue"])
+    except DlError:
+        raise
+    except Exception as e:
+        raise DlError(arr_error(e, name)) from None
+    linked = {str(r.get("downloadId") or "").lower() for r in history + [q for q in queue if q.get(key) == i["arrId"]]}
+    imported = {os.path.realpath(x) for x in ((r.get("data") or {}).get("droppedPath") for r in history) if x}
+    copies = {c for c in (download_copy(x, ctx) for x in imported) if c} if ctx["qbit"] else set()
+    torrents, notes = [], []
+    for h in sorted(ctx["torrents"]):
+        files = ctx["files"].get(h, set())
+        if h not in linked and not files & copies:
+            continue
+        label = str(ctx["torrents"][h].get("name", h))
+        owners = {(name, i["arrId"])}
+        for other, other_conn in ctx["arrs"].items():
+            records = arr_pages(other, other_conn, "history?downloadId=%s" % h.upper())
+            owners |= {(other, r.get(ARRS[other]["id"])) for r in records if str(r.get("downloadId", "")).lower() == h}
+        why = ""
+        if not owners <= ctx["ids"]:
+            why = "also holds another title"
+        elif h not in linked and any(f.lower().endswith(VIDEO_EXT) and f not in imported for f in files):
+            why = "holds videos that did not come from this title"
+        elif any(under(f, n) for f in files for n in ctx["never"]):
+            why = "has files inside a library or a recycle bin"
+        if why:
+            notes.append("the torrent %s %s: it stays" % (printable(label), why))
+        else:
+            torrents.append({"hash": h, "name": label, "owners": owners, "size": int(ctx["torrents"][h].get("total_size") or ctx["torrents"][h].get("size") or 0)})
+    in_a_torrent = set().union(*ctx["files"].values()) if ctx["files"] else set()
+    copies = sorted(copies - in_a_torrent)   # a torrent's files go with the torrent, or stay with it
+    seerr = None
+    if secret("seerrUrl") and secret("seerrKey") and i["tmdb"]:
+        try:
+            info = seerr_api("GET", "/%s/%d" % ("tv" if i["kind"] == "tv" else "movie", int(i["tmdb"])), timeout=20).get("mediaInfo")
+            seerr = info.get("id") if info else None
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                notes.append(seerr_error_text(e) + ": its entry stays")
+        except Exception as e:
+            notes.append(seerr_error_text(e) + ": its entry stays")
+    return {"item": i, "torrents": torrents, "copies": copies, "seerr": seerr, "plex": (ctx["plex"] or {}).get(i["id"], []),
+            "recycleDays": ctx["recycle"][name], "errors": notes}
+
+
+def remove_untied(going, ctx):
+    """Of these torrents, the ones that share no file with a torrent that stays."""
+    while True:
+        tied = {h for h in going if any(ctx["files"].get(h, set()) & ctx["files"].get(o, set()) for o in ctx["torrents"] if o not in going)}
+        if not tied:
+            return going
+        going = going - tied
+
+
+def remove_plans(chosen, ctx):
+    """(a plan per title, their fingerprint). A torrent that shares a file with a torrent that stays, stays too."""
+    plans = [remove_plan(i, ctx) for i in chosen]
+    going = remove_untied({t["hash"] for p in plans for t in p["torrents"]}, ctx)
+    for p in plans:
+        p["errors"] += ["the torrent %s shares files with a torrent that stays: it stays" % printable(t["name"]) for t in p["torrents"] if t["hash"] not in going]
+        p["torrents"] = [t for t in p["torrents"] if t["hash"] in going]
+    seen = [[p["item"]["id"], p["item"]["path"], p["item"]["files"], p["item"]["size"], p["recycleDays"], p["copies"], [[t["hash"], sorted(ctx["files"].get(t["hash"], ()))] for t in p["torrents"]]] for p in plans]
+    return plans, hashlib.sha256(json.dumps(seen).encode()).hexdigest()
+
+
+def remove_chosen(ids):
+    """(the chosen items, why not). Ids are the ones GET /api/remove gave."""
+    if not isinstance(ids, list) or not ids or len(ids) > REMOVE_MAX or not all(isinstance(x, str) for x in ids):
+        return [], "tick between 1 and %d titles" % REMOVE_MAX
+    items, errors = remove_items()
+    if errors:
+        return [], errors[0]
+    listed = {i["id"]: i for i in items}
+    if any(x not in listed for x in ids):
+        return [], "that title is not in Sonarr or Radarr any more: reload the page"
+    book = ignored_book()
+    if any("remove:" + x in book for x in ids):
+        return [], "one of these is kept: stop keeping it first"
+    return [listed[x] for x in dict.fromkeys(ids)], ""
+
+
+def remove_preview(ids):
+    """POST /api/remove-preview: what deleting would touch. Changes nothing."""
+    try:
+        chosen, why = remove_chosen(ids)
+        if why:
+            return {"done": 0, "errors": [why], "plans": []}
+        ctx = remove_context(chosen)
+        planned, token = remove_plans(chosen, ctx)
+        plans = []
+        for p in planned:
+            i = p["item"]
+            watched, episodes = plex_watched(i["kind"], p["plex"])
+            plans.append({"id": i["id"], "name": remove_label(i), "files": i["files"], "size": i["size"], "recycleDays": p["recycleDays"],
+                          "torrents": [{"name": t["name"], "size": t["size"]} for t in p["torrents"]],
+                          "copies": [os.path.relpath(c, DATA).replace(os.sep, "/") for c in p["copies"]],
+                          "copySize": sum(os.path.getsize(c) for c in p["copies"] if os.path.isfile(c)),
+                          "plex": {"watched": watched, "trash": bool(settings()["plexTrash"])} if p["plex"] else None,
+                          "episodes": episodes, "seerr": p["seerr"] is not None, "errors": p["errors"]})
+        return {"done": len(plans), "errors": ctx["notes"], "plans": plans, "token": token}
+    except DlError as e:
+        return {"done": 0, "errors": [str(e)], "plans": []}
+
+
+def remove_from_library(p, ctx):
+    """(did the title leave Sonarr or Radarr?, what to say). Asks again afterwards: an error answer can follow a delete
+    that happened, and the files can take a moment to go."""
+    i = p["item"]
+    name, path, _, _ = REMOVE_KINDS[i["kind"]]
+    failed = ""
+    try:
+        arr_send(*ctx["arrs"][name], "DELETE", "%s/%d?deleteFiles=true" % (path, i["arrId"]))
+    except Exception as e:
+        failed = arr_error(e, name)
+    try:
+        arr_get(*ctx["arrs"][name], "%s/%d" % (path, i["arrId"]), 30)
+        return False, "nothing was removed: " + (failed or "%s still lists it" % name.title())
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            return False, "could not check %s: look there before trying again" % name.title()
+    except Exception:
+        return False, "could not check %s: look there before trying again" % name.title()
+    folder = i["path"].replace("\\", "/").rstrip("/").rpartition("/")[2]
+    if folder in ("", ".", ".."):
+        return True, ""
+    local = os.path.realpath(i["path"])   # Sonarr and Radarr see the same data folder, whichever root folder it is in
+    if not under(local, DATA):
+        local = os.path.join(DATA, LIBRARIES[i["kind"]], folder)
+    until = time.monotonic() + REMOVE_WAIT
+    while os.path.exists(local) and time.monotonic() < until:
+        time.sleep(0.1)
+    return True, "removed from %s, but its folder is still on disk" % name.title() if os.path.exists(local) else ""
+
+
+def remove_delete(ids, token):
+    """POST /api/remove. 'token' is the one the preview gave: if what would be deleted has changed since, nothing is."""
+    if READ_ONLY:
+        return {"done": 0, "errors": ["preview mode: nothing was changed"]}
+    if not REMOVE_LOCK.acquire(blocking=False):
+        return {"done": 0, "errors": ["a removal is already running"]}
+    try:
+        chosen, why = remove_chosen(ids)
+        if why:
+            return {"done": 0, "errors": [why]}
+        ctx = remove_context(chosen)
+        plans, now = remove_plans(chosen, ctx)
+        if token != now:
+            return {"done": 0, "errors": ["something changed since you looked: nothing was deleted, check again"]}
+        errors, gone, left = list(ctx["notes"]), [], {}
+        for p in plans:   # every library entry first: a torrent two titles share goes only when both have gone
+            removed, note = remove_from_library(p, ctx)
+            left[p["item"]["id"]] = p["errors"] + ([note] if note else [])
+            if removed:
+                gone.append(p)
+        owners_gone = {(REMOVE_KINDS[p["item"]["kind"]][0], p["item"]["arrId"]) for p in gone}
+        handled = set()
+        asked = {t["hash"] for p in plans for t in p["torrents"] if t["owners"] <= owners_gone and p in gone}
+        allowed = remove_untied(asked, ctx)   # again: a torrent that now stays protects the files it shares
+        for p in gone:
+            problems = left[p["item"]["id"]]
+            for t in p["torrents"]:
+                if t["hash"] in handled:
+                    continue
+                if not t["owners"] <= owners_gone:
+                    problems.append("the torrent %s stays: it also holds a title that was not removed" % printable(t["name"]))
+                    continue
+                if t["hash"] not in allowed:
+                    problems.append("the torrent %s stays: it shares files with a torrent that stays" % printable(t["name"]))
+                    continue
+                handled.add(t["hash"])
+                try:
+                    ctx["qbit"]("torrents/delete", {"hashes": t["hash"], "deleteFiles": "true"})
+                except Exception as e:
+                    problems.append("the torrent %s stays: %s" % (printable(t["name"]), qbit_error(e)))
+            for c in p["copies"]:
+                try:
+                    if download_copy(c, ctx) == c:   # looked at again, right before it goes
+                        os.remove(c)
+                        parent = os.path.dirname(c)
+                        if parent != ctx["downloads"] and not os.listdir(parent):
+                            os.rmdir(parent)
+                except OSError as e:
+                    problems.append("%s stays: %s" % (printable(os.path.basename(c)), e.strerror or "could not be deleted"))
+            if p["seerr"] is not None:
+                try:
+                    seerr_api("DELETE", "/media/%d" % int(p["seerr"]), timeout=30)
+                except Exception as e:
+                    problems.append("Seerr entry stays: " + seerr_error_text(e))
+        for kind in sorted({p["item"]["kind"] for p in gone if p["plex"]}):   # only asked to rescan: Plex never deletes a file for us
+            errors += plex_scan(kind, settings()["plexTrash"])["errors"]
+        for p in plans:
+            errors += ["%s: %s" % (remove_label(p["item"]), x) for x in left[p["item"]["id"]]]
+        if gone:
+            now_text = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+            entries = [{"when": now_text, "name": remove_label(p["item"]), "size": p["item"]["size"], "left": left[p["item"]["id"]]} for p in gone]
+            for e in entries:
+                log.info("remove: %s", printable(e["name"]))
+            try:
+                write_json("remove.json", (entries + read_json("remove.json", []))[:50])
+            except OSError:
+                errors.append("removed, but the list of what was removed could not be saved")
+        return {"done": len(gone), "errors": errors}
+    except DlError as e:
+        return {"done": 0, "errors": [str(e)]}
+    finally:
+        REMOVE_LOCK.release()
+
+
 # --- optional built-in password login (only when no gate is set) ---------------
 # Precedence: TRUSTED_GATE, then CONFIG/password.json (written by --set-password, read once at start), else refuse all.
 CLOCK = time.monotonic
@@ -3072,6 +3433,8 @@ class Handler(BaseHTTPRequestHandler):
             offset = get.get("offset", "")
             return self.reply(200, json.dumps(languages_view(get.get("view", "fix"), get.get("q", ""),
                                                              int(offset) if re.fullmatch("[0-9]{1,9}", offset) else 0)))
+        if url.path == "/api/remove":
+            return self.reply(200, json.dumps(remove_view()))
         if url.path == "/api/downloads":
             return self.reply(200, json.dumps(downloads_view()))
         if url.path == "/api/jobs":
@@ -3207,7 +3570,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, "{}")
         if self.path not in ("/api/clienterror",):
             log.info("%s asked %s", user, printable(self.path))
-        looks = ("/api/ignore", "/api/unignore", "/api/secrets", "/api/seerr-test", "/api/sonarr-test", "/api/radarr-test", "/api/audio-preview", "/api/audio-stop", "/api/qbit-test", "/api/downloads-check")
+        looks = ("/api/ignore", "/api/unignore", "/api/secrets", "/api/seerr-test", "/api/sonarr-test", "/api/radarr-test", "/api/audio-preview", "/api/audio-stop", "/api/qbit-test", "/api/downloads-check", "/api/remove-preview")
         if READ_ONLY and self.path not in looks:  # ignoring is a setting, not a file change
             return self.reply(200, json.dumps({"done": 0, "errors": ["preview mode: nothing was changed"]}))
         try:
@@ -3223,6 +3586,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, json.dumps({"done": 1, "errors": []}))
         if self.path == "/api/qbit-test":
             return self.reply(200, json.dumps(test_qbit(body)))
+        if self.path in ("/api/remove-preview", "/api/remove"):
+            body = body if isinstance(body, dict) else {}
+            return self.reply(200, json.dumps(remove_preview(body.get("ids")) if self.path.endswith("preview") else remove_delete(body.get("ids"), body.get("token"))))
         if self.path == "/api/downloads-check":
             start_dl_check()
             return self.reply(200, json.dumps({"done": 1, "errors": []}))

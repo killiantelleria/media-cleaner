@@ -80,6 +80,7 @@ class Fake(BaseHTTPRequestHandler):
             if S["audioNext"]: S["audio"]["job"] = S["audioNext"].pop(0)   # one step of a running job per look
             return self.send(json.dumps(S["audio"]))
         if p == "/api/downloads": return self.send(json.dumps(S["downloads"]))
+        if p == "/api/remove": return self.send(json.dumps(S["remove"]))
         if p == "/api/languages":   # as app.py languages_view: a page of what the last scan read
             get = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query)); rows = S.get("langRows", [])
             shown = [r for r in rows if (get.get("view") == "all" or r["fix"]) and get.get("q", "").lower() in (r["title"] + " " + r["detail"]).lower()]
@@ -110,6 +111,8 @@ class Fake(BaseHTTPRequestHandler):
             S["failedCount"] = len(S["failed"])
             return self.send(json.dumps({"done": 1, "stillFailed": len(S["failed"]), "errors": []}))
         if self.path == "/api/settings": S["settings"] = body
+        if self.path == "/api/remove-preview": return self.send(json.dumps(S["plan"]))
+        if self.path == "/api/remove": return self.send(json.dumps({"done": len(body["ids"]), "errors": []}))
         if self.path == "/api/ignore" and body.get("lib") == "downloads": return self.send(json.dumps({"done": len(body["paths"]), "errors": [], "keys": ["qbit:" + i for i in body["paths"]]}))
         if self.path == "/api/downloads-act" and S.get("actError"): return self.send(json.dumps({"done": 0, "errors": [S["actError"]]}))
         if self.path == "/api/qbit-test": return self.send(json.dumps({"done": 1, "errors": [], "version": "v5.0.0", "torrents": 3}))
@@ -126,7 +129,7 @@ class Fake(BaseHTTPRequestHandler):
         self.send(json.dumps({"done": 1, "errors": []}))
 
 def posted(path): return [b for p, b in S["calls"] if p == path]
-LABELS = ["TV shows", "Movies", "Junk", "Organise", "Languages", "Downloads", "Requests", "Settings"]
+LABELS = ["TV shows", "Movies", "Junk", "Organise", "Languages", "Downloads", "Remove", "Requests", "Settings"]
 TABS = ["Cleaning", "Duplicates", "Audio language", "Downloads", "Connections", "Seerr retry", "Logs", "About"]
 TABBAR = ".tabs [role=tab]"
 
